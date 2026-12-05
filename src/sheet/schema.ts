@@ -241,6 +241,9 @@ const inventoryItemSchema = z
     // Своё описание есть у предметов, созданных на сайте (`custom:…`)
     description: z.array(richNodeSchema).optional(),
     bonuses: z.array(itemBonusSchema).optional(),
+    // Эффекты самого предмета; форму разбирает `convert/effects`: один
+    // непонятный эффект не должен отклонять лист.
+    activeEffects: z.array(z.unknown()).optional(),
   })
   .passthrough();
 
@@ -355,7 +358,17 @@ export const characterSheetSchema = z
       .optional(),
     currency: z.record(z.number()).nullable().optional(),
     inventory: z.array(inventoryItemSchema).optional(),
-    notes: z.array(z.unknown()).optional(),
+    notes: z
+      .array(
+        z
+          .object({
+            title: z.string().optional(),
+            // Хранимая форма редактора сайта: текст с разметкой `{@…}`
+            content: z.string().optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
     settings: z
       .object({
         initiativeAbility: z.string().nullable().optional(),

@@ -22,6 +22,7 @@ import type {
 
 import { richTextToMarkdown } from '@/sheet/richText';
 
+import { buildItemSheetEffects } from './effects';
 import { isAbilityKey, skillKeyByLabel, toDamageType } from './keys';
 
 /** Категория предмета на листе для магических предметов */
@@ -347,6 +348,34 @@ function resolveItemType(item: SheetInventoryItem): DndItemType {
 }
 
 /**
+ * Есть ли у предмета снимок эффектов с сайта.
+ *
+ * Сайт выводит `bonuses` из числовых изменений тех же эффектов
+ * (`toInventoryBonusesFromEffects`), поэтому при снимке бонусы — его копия:
+ * перенос обоих задвоил бы, например, +1 к КД у плаща защиты. Снимок полнее —
+ * в нём есть флаги и состояния, — и источником служит он; бонусы остаются для
+ * предметов без снимка (свои предметы, записи до появления поля).
+ *
+ * @param item - предмет с листа
+ * @returns true, если эффекты предмета лежат на листе
+ */
+function hasEffectSnapshot(item: SheetInventoryItem): boolean {
+  return (item.activeEffects?.length ?? 0) > 0;
+}
+
+/**
+ * Идентификатор предмета актёра: ссылка справочника, ID записи листа или
+ * позиция в инвентаре.
+ *
+ * @param item - предмет с листа
+ * @param index - его позиция в инвентаре
+ * @returns идентификатор предмета
+ */
+function resolveItemId(item: SheetInventoryItem, index: number): string {
+  return item.url ?? item.id ?? `sheet-item-${index + 1}`;
+}
+
+/**
  * Переводит один предмет листа в предмет инвентаря актёра.
  *
  * @param item - предмет с листа
@@ -357,12 +386,14 @@ export function buildInventoryItem(
   item: SheetInventoryItem,
   index: number,
 ): DndGameItem {
-  const itemId = item.url ?? item.id ?? `sheet-item-${index + 1}`;
+  const itemId = resolveItemId(item, index);
   const type = resolveItemType(item);
   const isMagical = item.category === MAGIC_ITEM_CATEGORY;
   const equipmentCategory = resolveEquipmentCategory(item);
   const damageParts = buildDamageParts(item);
-  const effects = buildItemEffects(item, itemId);
+  const effects = hasEffectSnapshot(item)
+    ? buildItemSheetEffects(item.activeEffects, item.name, itemId).effects
+    : buildItemEffects(item, itemId);
   const dexterityMod = item.armor?.dexterityMod ?? 'full';
 
   return {
@@ -422,6 +453,23 @@ export function buildInventory(sheet: CharacterSheet): DndGameItem[] {
 }
 
 /**
+ * Предупреждения об эффектах предметов, которые не перенеслись целиком.
+ *
+ * @param sheet - лист персонажа
+ * @returns предупреждения для мастера импорта
+ */
+export function collectItemEffectWarnings(sheet: CharacterSheet): string[] {
+  return (sheet.inventory ?? []).flatMap(
+    (item, index) =>
+      buildItemSheetEffects(
+        item.activeEffects,
+        item.name,
+        resolveItemId(item, index),
+      ).warnings,
+  );
+}
+
+/**
  * Считает предметы, чьи бонусы не удалось перевести в эффекты.
  *
  * @param sheet - лист персонажа
@@ -433,7 +481,8 @@ export function collectUnmappedBonusItems(sheet: CharacterSheet): string[] {
   for (const item of sheet.inventory ?? []) {
     const bonuses = item.bonuses ?? [];
 
-    if (bonuses.length === 0) {
+    // Эффекты такого предмета переносятся снимком, о нём свои предупреждения.
+    if (bonuses.length === 0 || hasEffectSnapshot(item)) {
       continue;
     }
 

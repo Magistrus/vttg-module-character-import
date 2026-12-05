@@ -16,6 +16,7 @@ const options = {
   importFeatures: true,
   importInventory: true,
   importPersonality: true,
+  importNotes: true,
   assignOwner: true,
   isPublic: true,
 };
