@@ -18,6 +18,9 @@
  * Действия по использованию (`activation`, `triggers`, урон и спасбросок
  * наложения) система у эффекта актёра не исполняет — они не переносятся.
  *
+ * Эффекты, которые лист хранит у предмета, уходят на предмет
+ * ({@link buildItemSheetEffects}): там система держит и эффекты «на цель».
+ *
  * Словари ключей сверены с `src/engine/activeEffectTypes.ts` системы.
  *
  * @module convert/effects
@@ -28,6 +31,7 @@ import type {
   DndActorActiveEffect,
   DndEffectChange,
   DndEffectDuration,
+  DndItemActiveEffect,
 } from '@/types/dnd5e';
 
 import { z } from 'zod';
@@ -360,35 +364,31 @@ function describeEffect(effect: SheetEffect, featureName?: string): string {
     : `«${effect.name}»`;
 }
 
+/** То, что эффект несёт по существу, — в форме системы */
+interface EffectPayload {
+  /** Числовые изменения */
+  changes: DndEffectChange[];
+  /** Булевые флаги */
+  flags: string[];
+  /** Состояние, которое эффект изображает */
+  conditionKey?: string;
+}
+
 /**
- * Переносит один эффект.
+ * Отбирает из эффекта то, что система умеет применять: изменения, флаги и
+ * состояние. Незнакомое называется в предупреждениях; эффект, у которого не
+ * осталось ничего, не переносится.
  *
- * @param source - эффект и его умение
- * @param index - номер эффекта на листе (для ID без своего)
- * @param report - сюда складываются предупреждения и эффекты «на цель»
- * @returns эффект актёра или null, если переносить нечего
+ * @param effect - эффект с листа
+ * @param label - подпись эффекта для предупреждений
+ * @param warnings - сюда складываются предупреждения
+ * @returns содержимое эффекта или null, если переносить нечего
  */
-function toActorEffect(
-  source: SheetEffectSource,
-  index: number,
-  report: EffectReport,
-): DndActorActiveEffect | null {
-  const { warnings } = report;
-  const parsed = sheetEffectSchema.safeParse(source.entry);
-
-  if (!parsed.success) {
-    return null;
-  }
-
-  const effect = parsed.data;
-  const label = describeEffect(effect, source.featureName);
-
-  if (effect.effectTarget === 'target') {
-    report.targetLabels.push(label);
-
-    return null;
-  }
-
+function toEffectPayload(
+  effect: SheetEffect,
+  label: string,
+  warnings: string[],
+): EffectPayload | null {
   const dropped: string[] = [];
   const changes = toChanges(effect.changes, dropped).slice(0, MAX_EFFECT_CHANGES);
 
@@ -424,6 +424,43 @@ function toActorEffect(
     );
   }
 
+  return { changes, flags, ...(conditionKey ? { conditionKey } : {}) };
+}
+
+/**
+ * Переносит один эффект.
+ *
+ * @param source - эффект и его умение
+ * @param index - номер эффекта на листе (для ID без своего)
+ * @param report - сюда складываются предупреждения и эффекты «на цель»
+ * @returns эффект актёра или null, если переносить нечего
+ */
+function toActorEffect(
+  source: SheetEffectSource,
+  index: number,
+  report: EffectReport,
+): DndActorActiveEffect | null {
+  const parsed = sheetEffectSchema.safeParse(source.entry);
+
+  if (!parsed.success) {
+    return null;
+  }
+
+  const effect = parsed.data;
+  const label = describeEffect(effect, source.featureName);
+
+  if (effect.effectTarget === 'target') {
+    report.targetLabels.push(label);
+
+    return null;
+  }
+
+  const payload = toEffectPayload(effect, label, report.warnings);
+
+  if (!payload) {
+    return null;
+  }
+
   const fallbackOrigin: DndActorActiveEffect['origin'] = source.featureId
     ? 'feature'
     : 'manual';
@@ -440,10 +477,82 @@ function toActorEffect(
     ...(source.featureId ? { originId: source.featureId } : {}),
     transfer: false,
     duration: toDuration(effect.duration),
-    changes,
-    flags,
-    ...(conditionKey ? { conditionKey } : {}),
+    ...payload,
   };
+}
+
+/** Итог переноса эффектов одного предмета */
+export interface ItemEffectImportResult {
+  /** Эффекты для `item.activeEffects` */
+  effects: DndItemActiveEffect[];
+  /** Что перенести не удалось — для мастера импорта */
+  warnings: string[];
+}
+
+/**
+ * Переносит эффекты, которые лист хранит у самого предмета (у магических
+ * предметов справочника и у своих предметов с эффектами).
+ *
+ * В отличие от эффектов умений, эффект «на цель» здесь переносится: система
+ * держит его у предмета и накладывает на цель при попадании атакой. Эффект
+ * «на себя» помечен `transfer: true` — система включает его носителю, пока
+ * предмет надет.
+ *
+ * Сверх изменений, флагов, состояния и длительности (спасбросок наложения,
+ * урон эффекта, аура) не переносится — так же, как у эффектов умений.
+ *
+ * @param entries - эффекты предмета с листа
+ * @param itemName - название предмета (для предупреждений)
+ * @param itemId - идентификатор собранного предмета
+ * @returns эффекты предмета и предупреждения
+ */
+export function buildItemSheetEffects(
+  entries: readonly unknown[] | undefined,
+  itemName: string,
+  itemId: string,
+): ItemEffectImportResult {
+  const warnings: string[] = [];
+
+  const effects = (entries ?? []).flatMap(
+    (entry, index): DndItemActiveEffect[] => {
+      const parsed = sheetEffectSchema.safeParse(entry);
+
+      if (!parsed.success) {
+        return [];
+      }
+
+      const effect = parsed.data;
+      const payload = toEffectPayload(
+        effect,
+        describeEffect(effect, itemName),
+        warnings,
+      );
+
+      if (!payload) {
+        return [];
+      }
+
+      const isTargetEffect = effect.effectTarget === 'target';
+
+      return [
+        {
+          id: `${itemId}-effect-${effect.id ?? index + 1}`,
+          name: effect.name,
+          description: effect.description ?? '',
+          ...(effect.icon ? { icon: effect.icon } : {}),
+          disabled: effect.disabled ?? false,
+          origin: 'item',
+          originId: itemId,
+          transfer: !isTargetEffect,
+          duration: toDuration(effect.duration),
+          ...(isTargetEffect ? { effectTarget: 'target' as const } : {}),
+          ...payload,
+        },
+      ];
+    },
+  );
+
+  return { effects, warnings };
 }
 
 /**

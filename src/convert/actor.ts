@@ -23,7 +23,9 @@ import type { SpellImportResult } from '@/import/spells';
 import type { ActorSpell } from '@/spells/actorSpell';
 import type { VttgActorCreateInput } from '@/types/vttg';
 
+import { isDataUrl } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
+import { richTextToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
 import { isCustomSpellUrl } from '@/spells/match';
 
@@ -31,11 +33,21 @@ import { buildBackground, buildClasses, buildSpecies } from './classes';
 import { buildCounters } from './counters';
 import { buildActorEffects } from './effects';
 import { buildFeatures } from './features';
-import { buildInventory, collectUnmappedBonusItems } from './inventory';
+import {
+  buildInventory,
+  collectItemEffectWarnings,
+  collectUnmappedBonusItems,
+} from './inventory';
 import { CURRENCY_BY_COIN, isAbilityKey, sizeByLabel } from './keys';
 import { buildCarryingCapacity, buildPreparedLimit } from './limits';
 import { buildProficiencies } from './proficiencies';
 import { buildUsedSpellSlots } from './slots';
+
+/** Заголовок раздела заметок в описании актёра */
+const NOTES_HEADING = 'Заметки';
+
+/** Заголовок заметки, у которой на листе нет своего */
+const NOTE_TITLE_FALLBACK = 'Заметка';
 
 /** Базовый КД без доспеха */
 const DEFAULT_ARMOR_CLASS = 10;
@@ -78,6 +90,8 @@ export interface ImportOptions {
   importInventory: boolean;
   /** Переносить внешность и характер в описание */
   importPersonality: boolean;
+  /** Переносить заметки листа в описание */
+  importNotes: boolean;
   /** Сделать импортировавшего владельцем актёра */
   assignOwner: boolean;
   /** Виден ли актёр остальным игрокам */
@@ -220,6 +234,49 @@ export function buildDescription(sheet: CharacterSheet): string {
 }
 
 /**
+ * Собирает заметки листа в markdown: каждая — разделом со своим заголовком.
+ *
+ * Текст заметки хранится в форме редактора сайта — строкой с разметкой
+ * `{@glossary …}`; она разворачивается так же, как описания черт. Пустые
+ * заметки пропускаются, заметка без заголовка получает «Заметка».
+ *
+ * @param sheet - лист персонажа
+ * @returns заметки в markdown (пустая строка, если заметок нет)
+ */
+export function buildNotes(sheet: CharacterSheet): string {
+  return (sheet.notes ?? [])
+    .map((note) => {
+      const body = richTextToMarkdown(note.content ? [note.content] : []);
+      const title = note.title?.trim() || NOTE_TITLE_FALLBACK;
+
+      return body ? `### ${title}\n\n${body}` : '';
+    })
+    .filter((section) => section.length > 0)
+    .join('\n\n');
+}
+
+/**
+ * Собирает описание актёра из выбранных частей листа.
+ *
+ * @param sheet - лист персонажа
+ * @param options - что переносить
+ * @returns описание в markdown (пустая строка, если переносить нечего)
+ */
+function buildActorDescription(
+  sheet: CharacterSheet,
+  options: ImportOptions,
+): string {
+  const notes = options.importNotes ? buildNotes(sheet) : '';
+
+  return [
+    options.importPersonality ? buildDescription(sheet) : '',
+    notes ? `## ${NOTES_HEADING}\n\n${notes}` : '',
+  ]
+    .filter((part) => part.length > 0)
+    .join('\n\n');
+}
+
+/**
  * Собирает характеристику для расчёта инициативы.
  *
  * @param sheet - лист персонажа
@@ -339,6 +396,7 @@ export function collectWarnings(
   const warnings = collectSpellWarnings(sheet, spellNotice);
 
   warnings.push(...buildActorEffects(sheet, true).warnings);
+  warnings.push(...collectItemEffectWarnings(sheet));
 
   const exhaustion = sheet.health?.exhaustion ?? 0;
 
@@ -360,14 +418,6 @@ export function collectWarnings(
   if (unmappedBonusItems.length > 0) {
     warnings.push(
       `Часть бонусов предметов не переведена в эффекты: ${unmappedBonusItems.join(', ')}.`,
-    );
-  }
-
-  const notesCount = sheet.notes?.length ?? 0;
-
-  if (notesCount > 0) {
-    warnings.push(
-      `Заметки листа (${notesCount}) не переносятся — форма заметок на сайте своя.`,
     );
   }
 
@@ -480,8 +530,12 @@ export function buildActorDraft(
   context: DraftContext = {},
 ): ActorDraft {
   const { ownerId = null, avatar, spellImport } = context;
-  const description = options.importPersonality ? buildDescription(sheet) : '';
-  const picture = avatar === undefined ? sheet.avatarUrl ?? null : avatar;
+  const description = buildActorDescription(sheet, options);
+  // Без итога переноса встроенную картинку в актёра не кладём: строка в сотни
+  // килобайт раздула бы документ (см. `import/avatar`).
+  const sheetPicture =
+    sheet.avatarUrl && !isDataUrl(sheet.avatarUrl) ? sheet.avatarUrl : null;
+  const picture = avatar === undefined ? sheetPicture : avatar;
 
   const actor: CharacterActorInput = {
     name: options.name.trim() || sheet.name,

@@ -49,6 +49,18 @@ describe('buildAvatarFileName', () => {
     );
   });
 
+  it('у встроенной картинки берёт расширение из её типа', () => {
+    expect(
+      buildAvatarFileName('data:image/webp;base64,UklGRg==', 'Гоги Дварф'),
+    ).toBe('гоги-дварф.webp');
+  });
+
+  it('у встроенной картинки незнакомого типа ставит png', () => {
+    expect(buildAvatarFileName('data:image/x-unknown;base64,AA==', '')).toBe(
+      'avatar.png',
+    );
+  });
+
   it('собирает имя из персонажа, если в ссылке расширения нет', () => {
     expect(buildAvatarFileName('https://ttg.club/avatars/42', 'Гоги Дварф')).toBe(
       'гоги-дварф.png',
@@ -108,6 +120,33 @@ describe('importAvatar', () => {
     );
 
     expect(result.path).toBe('https://ttg.club/media/gogi.png');
+    expect(result.warning).toMatch(/assets/);
+  });
+
+  it('встроенную картинку кладёт в файлы мира под именем с её расширением', async () => {
+    const upload = vi.fn(async () => ({
+      relativePath: 'avatars/гоги.webp',
+      url: '/files/avatars/гоги.webp',
+    }));
+
+    const result = await importAvatar(
+      createApi({ upload, resolveUrl: vi.fn() }),
+      'data:image/webp;base64,UklGRg==',
+      'Гоги',
+    );
+
+    expect(upload).toHaveBeenCalledWith('avatars', 'гоги.webp', expect.any(Blob));
+    expect(result.path).toBe('avatars/гоги.webp');
+  });
+
+  it('встроенную картинку при отказе не оставляет строкой в актёре', async () => {
+    const result = await importAvatar(
+      createApi(),
+      'data:image/webp;base64,UklGRg==',
+      'Гоги',
+    );
+
+    expect(result.path).toBeNull();
     expect(result.warning).toMatch(/assets/);
   });
 });

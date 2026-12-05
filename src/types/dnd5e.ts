@@ -499,6 +499,8 @@ export interface DndItemActiveEffect {
   name: string;
   /** Описание эффекта */
   description: string;
+  /** Иконка `tabler:<имя>` */
+  icon?: string;
   /** Отключён ли эффект */
   disabled: boolean;
   /** Источник эффекта */
@@ -508,11 +510,18 @@ export interface DndItemActiveEffect {
   /** Переносится ли на носителя при экипировке */
   transfer: boolean;
   /** Длительность */
-  duration: { type: 'permanent' };
+  duration: DndEffectDuration;
+  /**
+   * Кому достаётся эффект: `target` — цели при попадании атакой предметом;
+   * нет поля — носителю, пока предмет надет.
+   */
+  effectTarget?: 'target';
   /** Числовые изменения */
   changes: DndEffectChange[];
-  /** Булевые флаги (модуль их не выставляет) */
+  /** Булевые флаги */
   flags: string[];
+  /** Состояние, которое эффект изображает */
+  conditionKey?: string;
 }
 
 /** Предмет инвентаря актёра */

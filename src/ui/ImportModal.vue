@@ -51,6 +51,7 @@
     importFeatures: true,
     importInventory: true,
     importPersonality: true,
+    importNotes: true,
     assignOwner: true,
     isPublic: false,
   });
@@ -373,6 +374,17 @@
           type="checkbox"
         >
         <span>Внешность и характер — в описание актёра</span>
+      </label>
+
+      <label
+        v-if="summary.noteCount > 0"
+        class="ci-check"
+      >
+        <input
+          v-model="options.importNotes"
+          type="checkbox"
+        >
+        <span>Заметки листа ({{ summary.noteCount }}) — в описание актёра</span>
       </label>
 
       <label class="ci-check">

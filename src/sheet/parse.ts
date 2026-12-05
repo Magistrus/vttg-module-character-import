@@ -43,6 +43,8 @@ export interface SheetSummary {
   exhaustion: number;
   /** Есть ли аватар */
   hasAvatar: boolean;
+  /** Число заметок листа */
+  noteCount: number;
 }
 
 /**
@@ -217,5 +219,6 @@ export function summarizeSheet(sheet: CharacterSheet): SheetSummary {
     languageCount: sheet.proficiencies?.languages?.length ?? 0,
     exhaustion: sheet.health?.exhaustion ?? 0,
     hasAvatar: Boolean(sheet.avatarUrl),
+    noteCount: sheet.notes?.length ?? 0,
   };
 }

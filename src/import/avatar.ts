@@ -1,10 +1,12 @@
 /**
  * Картинка персонажа: ссылка с сайта → файл мира.
  *
- * Лист отдаёт аватар ссылкой на сайт. Оставить её как есть можно — клиент
- * абсолютные URL показывает, — но тогда токен живёт ровно столько, сколько
- * доступен сайт. Поэтому картинку пытаемся перенести в файлы мира и только при
- * неудаче откатываемся на ссылку: пустой токен хуже внешней ссылки.
+ * Экспорт сайта встраивает картинку в лист `data:`-ссылкой (раньше поле было
+ * пустым, у старых файлов оно `null`); обычная ссылка тоже принимается.
+ * Картинку пытаемся перенести в файлы мира. При неудаче обычная ссылка
+ * остаётся как есть — пустой токен хуже внешней ссылки, — а встроенная
+ * картинка нет: строка в сотни килобайт в документе актёра раздувала бы мир
+ * и каждую его рассылку.
  *
  * @module import/avatar
  */
@@ -16,6 +18,43 @@ const AVATAR_FOLDER = 'avatars';
 
 /** Имя файла, если из ссылки ничего вменяемого не достать */
 const FALLBACK_FILE_NAME = 'avatar.png';
+
+/** Расширение файла по типу встроенной картинки */
+const EXTENSION_BY_MIME: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+};
+
+/** Тип картинки в начале `data:`-ссылки */
+const DATA_URL_MIME_REGEX = /^data:([^;,]+)/i;
+
+/**
+ * Проверяет, встроена ли картинка в лист.
+ *
+ * @param source - значение `avatarUrl` с листа
+ * @returns true для `data:`-ссылки
+ */
+export function isDataUrl(source: string): boolean {
+  return source.startsWith('data:');
+}
+
+/**
+ * Делает из имени персонажа основу имени файла.
+ *
+ * @param actorName - имя персонажа
+ * @returns основа имени (пустая строка, если из имени ничего не осталось)
+ */
+function slugifyName(actorName: string): string {
+  return actorName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9]+/gi, '-')
+    .replace(/^-+|-+$/g, '');
+}
 
 /** Итог переноса картинки */
 export interface AvatarResult {
@@ -33,6 +72,14 @@ export interface AvatarResult {
  * @returns имя файла с расширением
  */
 export function buildAvatarFileName(source: string, actorName: string): string {
+  const slug = slugifyName(actorName) || 'avatar';
+
+  if (isDataUrl(source)) {
+    const mime = DATA_URL_MIME_REGEX.exec(source)?.[1]?.toLowerCase() ?? '';
+
+    return `${slug}.${EXTENSION_BY_MIME[mime] ?? 'png'}`;
+  }
+
   const [withoutQuery = ''] = source.split('?');
   const segments = withoutQuery.split('/').filter((segment) => segment.length > 0);
   const last = segments[segments.length - 1] ?? '';
@@ -41,13 +88,7 @@ export function buildAvatarFileName(source: string, actorName: string): string {
     return last;
   }
 
-  const slug = actorName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-zа-яё0-9]+/gi, '-')
-    .replace(/^-+|-+$/g, '');
-
-  return slug ? `${slug}.png` : FALLBACK_FILE_NAME;
+  return slug === 'avatar' ? FALLBACK_FILE_NAME : `${slug}.png`;
 }
 
 /**
@@ -72,11 +113,15 @@ export async function importAvatar(
   }
 
   const assets = api.assets;
+  const fallbackPath = isDataUrl(source) ? null : source;
 
   if (!assets) {
     return {
-      path: source,
-      warning:
+      path: fallbackPath,
+      warning: fallbackPath === null
+        ? 'Картинка не перенесена: приложение не дало модулю доступ к файлам '
+          + 'мира (разрешение assets).'
+        :
         'Картинка осталась ссылкой на сайт: приложение не дало модулю доступ '
         + 'к файлам мира (разрешение assets).',
     };
@@ -105,10 +150,12 @@ export async function importAvatar(
     const reason = error instanceof Error ? error.message : String(error);
 
     return {
-      path: source,
-      warning:
-        `Картинку не удалось положить в файлы мира (${reason}) — токен ссылается `
-        + 'на сайт и пропадёт, если тот станет недоступен.',
+      path: fallbackPath,
+      warning: fallbackPath === null
+        ? `Картинку не удалось положить в файлы мира (${reason}) — персонаж `
+          + 'создан без неё.'
+        : `Картинку не удалось положить в файлы мира (${reason}) — токен `
+          + 'ссылается на сайт и пропадёт, если тот станет недоступен.',
     };
   }
 }
