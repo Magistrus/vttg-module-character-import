@@ -1,0 +1,6 @@
+#!/bin/sh
+# Авто-бамп patch-версии модуля (module.json + package.json) на каждом коммите,
+# на любой ветке: работа идёт через PR в main, а мёрж на GitHub локальные хуки
+# не запускает. Версию, уже изменённую в коммите руками, скрипт не трогает.
+# Разово без бампа: git commit --no-verify.
+node scripts/bumpVersion.mjs || exit 1

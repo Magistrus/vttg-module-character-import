@@ -1,6 +1,6 @@
 {
   "name": "vttg-module-character-import",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Импорт персонажей с листа TTG Club (JSON) в Virtual TTG",
   "type": "module",
   "private": true,
@@ -9,7 +9,8 @@
     "build": "vite build",
     "type-check": "vue-tsc --noEmit -p tsconfig.json",
     "install:world": "node scripts/installToWorld.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepare": "node scripts/installGitHooks.mjs"
   },
   "devDependencies": {
     "@types/node": "25.3.5",
