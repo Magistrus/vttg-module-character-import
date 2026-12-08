@@ -150,6 +150,9 @@ describe.skipIf(!hasLocalSheet)('buildActorDraft — системные данн
     ]);
 
     expect(system.proficiencies.armor).toContain('Вся тяжёлая броня');
+    // Оружие — ключами системы: «Всё простое/воинское оружие» развёрнуто.
+    expect(system.proficiencies.weapons).toContain('greatsword');
+    expect(system.proficiencies.weapons).toContain('dagger');
     expect(system.proficiencies.languages).toEqual(['Общий', 'Дварфийский']);
   });
 
@@ -281,6 +284,8 @@ describe.skipIf(!hasLocalSheet)('buildActorDraft — черты и инвент�
 
     expect(greatsword.type).toBe('weapon');
     expect(greatsword.weaponCategory).toBe('martial');
+    // По этому ключу система ищет владение и даёт бонус мастерства к атаке.
+    expect(greatsword.baseType).toBe('greatsword');
     expect(greatsword.rangeType).toBe('melee');
     expect(greatsword.damageParts).toEqual([
       { formula: '2к6', type: 'slashing' },

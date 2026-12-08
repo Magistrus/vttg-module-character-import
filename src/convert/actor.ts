@@ -36,6 +36,7 @@ import { buildFeatures } from './features';
 import {
   buildInventory,
   collectItemEffectWarnings,
+  collectUnknownWeapons,
   collectUnmappedBonusItems,
 } from './inventory';
 import { CURRENCY_BY_COIN, isAbilityKey, sizeByLabel } from './keys';
@@ -410,6 +411,15 @@ export function collectWarnings(
     warnings.push(
       `Происхождение «${sheet.species.lineageName}» переносится только названием вида — `
         + 'выборы вида проверьте в мастере вида на листе.',
+    );
+  }
+
+  const unknownWeapons = collectUnknownWeapons(sheet);
+
+  if (unknownWeapons.length > 0) {
+    warnings.push(
+      `Вид оружия не узнан: ${unknownWeapons.join(', ')} — бонус мастерства к атаке `
+        + 'не добавится, пока вид не выбран в карточке оружия.',
     );
   }
 
