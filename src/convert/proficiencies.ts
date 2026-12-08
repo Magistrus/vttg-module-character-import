@@ -13,6 +13,7 @@ import type {
 } from '@/types/dnd5e';
 
 import { isAbilityKey, skillKeyByLabel, toProficiencyLevel } from './keys';
+import { toWeaponMasteryKeys, toWeaponProficiencyKeys } from './weapons';
 
 /**
  * Собирает владения навыками.
@@ -68,9 +69,9 @@ type SheetProficiencyEntry = string | { name: string };
 /**
  * Сводит владения листа к названиям.
  *
- * Система хранит владения человекочитаемыми строками («Всё простое оружие»,
- * «Инструменты каллиграфа»), а лист отдаёт их то строкой, то ссылкой на
- * справочник. От ссылки остаётся название — ссылку на сайт в мире некуда вести.
+ * Доспехи, инструменты и языки система хранит человекочитаемыми строками
+ * («Инструменты каллиграфа»), а лист отдаёт их то строкой, то ссылкой на
+ * справочник. Оружие дальше переводится в ключи (см. `convert/weapons`). От ссылки остаётся название — ссылку на сайт в мире некуда вести.
  *
  * @param entries - владения с листа
  * @returns названия владений без пустых и повторов
@@ -96,8 +97,10 @@ export function buildProficiencies(sheet: CharacterSheet): DndProficiencies {
 
   return {
     armor: toProficiencyNames(source?.armor),
-    weapons: toProficiencyNames(source?.weapons),
-    weaponMasteries: toProficiencyNames(source?.weaponMasteries),
+    weapons: toWeaponProficiencyKeys(toProficiencyNames(source?.weapons)),
+    weaponMasteries: toWeaponMasteryKeys(
+      toProficiencyNames(source?.weaponMasteries),
+    ),
     tools: toProficiencyNames(source?.tools),
     languages: toProficiencyNames(source?.languages),
     savingThrows: buildSavingThrowProficiencies(sheet),

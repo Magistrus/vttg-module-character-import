@@ -24,6 +24,7 @@ import { richTextToMarkdown } from '@/sheet/richText';
 
 import { buildItemSheetEffects } from './effects';
 import { isAbilityKey, skillKeyByLabel, toDamageType } from './keys';
+import { resolveWeaponBaseType } from './weapons';
 
 /** Категория предмета на листе для магических предметов */
 const MAGIC_ITEM_CATEGORY = 'MAGIC_ITEM';
@@ -90,14 +91,21 @@ function resolveRarity(typesLabel: string | undefined): DndItemRarity {
 /**
  * Определяет категорию оружия.
  *
- * Поле `weapon.category` на листе не всегда соответствует книге, поэтому
- * сначала смотрим на подпись типа («Воинское оружие»), и только затем — на
- * само поле.
+ * Узнанный вид оружия решает всё: его категория из справочника системы.
+ * Поле `weapon.category` на листе не всегда соответствует книге (у двуручного
+ * меча там `simple`), поэтому без вида смотрим на подпись типа («Воинское
+ * оружие»), и только затем — на само поле.
  *
  * @param item - предмет с листа
  * @returns категория оружия
  */
 function resolveWeaponCategory(item: SheetInventoryItem): DndWeaponCategory {
+  const baseType = resolveWeaponBaseType(item.url, item.name);
+
+  if (baseType) {
+    return baseType.category;
+  }
+
   const label = (item.typesLabel ?? '').toLowerCase();
 
   if (label.includes('воинско')) {
@@ -395,6 +403,8 @@ export function buildInventoryItem(
     ? buildItemSheetEffects(item.activeEffects, item.name, itemId).effects
     : buildItemEffects(item, itemId);
   const dexterityMod = item.armor?.dexterityMod ?? 'full';
+  const weaponBaseType =
+    type === 'weapon' ? resolveWeaponBaseType(item.url, item.name) : undefined;
 
   return {
     id: itemId,
@@ -418,6 +428,8 @@ export function buildInventoryItem(
     // --- Оружие ---
     ...(type === 'weapon'
       ? {
+          // Без `baseType` система не даёт бонус мастерства к атаке вовсе.
+          ...(weaponBaseType ? { baseType: weaponBaseType.key } : {}),
           weaponCategory: resolveWeaponCategory(item),
           rangeType: item.weapon?.ranged ? ('ranged' as const) : ('melee' as const),
           weaponProperties: buildWeaponProperties(item),
@@ -467,6 +479,23 @@ export function collectItemEffectWarnings(sheet: CharacterSheet): string[] {
         resolveItemId(item, index),
       ).warnings,
   );
+}
+
+/**
+ * Называет оружие, вид которого не узнан: система не добавит к его атаке
+ * бонус мастерства, пока вид не выбран в карточке оружия.
+ *
+ * @param sheet - лист персонажа
+ * @returns названия такого оружия
+ */
+export function collectUnknownWeapons(sheet: CharacterSheet): string[] {
+  return (sheet.inventory ?? [])
+    .filter(
+      (item) =>
+        resolveItemType(item) === 'weapon'
+        && !resolveWeaponBaseType(item.url, item.name),
+    )
+    .map((item) => item.name);
 }
 
 /**

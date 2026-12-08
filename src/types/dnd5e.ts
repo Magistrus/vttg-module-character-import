@@ -557,6 +557,8 @@ export interface DndGameItem {
   /** Настроен ли */
   isAttuned?: boolean;
   // --- Оружие ---
+  /** Ключ базового типа (`longsword`): по нему система ищет владение */
+  baseType?: string;
   /** Категория оружия */
   weaponCategory?: DndWeaponCategory;
   /** Тип дальности */
