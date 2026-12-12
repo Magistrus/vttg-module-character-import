@@ -27,6 +27,7 @@ import { isDataUrl } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
 import { richTextToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
+import { readEmbeddedSpells } from '@/spells/embedded';
 import { isCustomSpellUrl } from '@/spells/match';
 
 import { buildBackground, buildClasses, buildSpecies } from './classes';
@@ -35,6 +36,7 @@ import { buildActorEffects } from './effects';
 import { buildFeatures } from './features';
 import {
   buildInventory,
+  collectCardOnlyItems,
   collectItemEffectWarnings,
   collectUnknownWeapons,
   collectUnmappedBonusItems,
@@ -293,36 +295,74 @@ function resolveInitiativeAbility(
 
 /**
  * Что известно о переносе заклинаний к моменту предупреждений:
- * - `unsupported` — приложение не даёт модулю компендиум, переносить нечем;
- * - `pending` — перенос будет (предупреждение до импорта);
+ * - `unsupported` — до импорта; приложение не даёт модулю компендиум, и
+ *   перенесутся только заклинания, которые сайт отдал записью;
+ * - `pending` — до импорта; чего сайт не отдал, найдётся в компендиуме;
  * - итог переноса — после импорта.
  */
 export type SpellNotice = 'unsupported' | 'pending' | SpellImportResult;
 
 /**
- * Предупреждения о заклинаниях, когда перенести их нечем.
+ * Предупреждение о заклинаниях без эффектов.
+ *
+ * @param names - названия заклинаний
+ * @returns предупреждение
+ */
+function buildCardOnlyWarning(names: readonly string[]): string {
+  return (
+    `Заклинания без активных эффектов (${names.length}): без подписки TTG Club `
+    + 'сайт не отдаёт эффекты заклинаний не из SRD — настройте их вручную или '
+    + `оформите подписку и импортируйте лист заново: ${names.join(', ')}.`
+  );
+}
+
+/**
+ * Предупреждения о заклинаниях до импорта: что ляжет записью с сайта, что
+ * придётся искать в каталоге мира и что перенести нечем.
  *
  * @param sheet - лист персонажа
+ * @param isCatalogAvailable - даёт ли приложение компендиум мира
  * @returns предупреждения
  */
-function collectUnsupportedSpellWarnings(sheet: CharacterSheet): string[] {
+function collectPendingSpellWarnings(
+  sheet: CharacterSheet,
+  isCatalogAvailable: boolean,
+): string[] {
   const spells = collectSheetSpells(sheet, resolveTotalLevel(sheet));
-  const bookSpells = spells.filter((spell) => !isCustomSpellUrl(spell.url));
-  const customSpells = spells.filter((spell) => isCustomSpellUrl(spell.url));
+  const embedded = readEmbeddedSpells(sheet);
   const warnings: string[] = [];
+
+  const cardOnly = spells.filter(
+    (spell) => spell.url !== undefined && embedded.get(spell.url)?.isCardOnly,
+  );
+
+  if (cardOnly.length > 0) {
+    warnings.push(buildCardOnlyWarning(cardOnly.map((spell) => spell.name)));
+  }
+
+  const notFromSite = spells.filter(
+    (spell) => spell.url === undefined || !embedded.has(spell.url),
+  );
+
+  const bookSpells = notFromSite.filter((spell) => !isCustomSpellUrl(spell.url));
+  const customSpells = notFromSite.filter((spell) => isCustomSpellUrl(spell.url));
 
   if (bookSpells.length > 0) {
     warnings.push(
-      `Заклинания (${bookSpells.length}) не переносятся: это приложение не даёт `
-        + 'модулю компендиум мира — добавьте их персонажу из компендиума после '
-        + `импорта: ${bookSpells.map((spell) => spell.name).join(', ')}.`,
+      isCatalogAvailable
+        ? `Заклинаний (${bookSpells.length}) сайт не отдал (скрыты или удалены) — `
+          + 'они ищутся в компендиуме мира, а которых там нет, будут заведены в '
+          + '«Мастерской».'
+        : `Заклинания (${bookSpells.length}) не переносятся: сайт их не отдал `
+          + '(скрыты или удалены), а компендиум мира это приложение модулю не '
+          + `даёт: ${bookSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
 
   if (customSpells.length > 0) {
     warnings.push(
-      `Заклинания-копии с сайта (${customSpells.length}) не переносятся: у них `
-        + 'нет книжной ссылки — поищите их в компендиуме по названию: '
+      `Свои заклинания с сайта (${customSpells.length}) собираются из полей листа `
+        + 'и заводятся в «Мастерской» мира — проверьте их после импорта: '
         + `${customSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
@@ -338,6 +378,10 @@ function collectUnsupportedSpellWarnings(sheet: CharacterSheet): string[] {
  */
 function collectSpellResultWarnings(result: SpellImportResult): string[] {
   const warnings: string[] = [];
+
+  if (result.cardOnly.length > 0) {
+    warnings.push(buildCardOnlyWarning(result.cardOnly));
+  }
 
   if (result.createdInWorkshop.length > 0) {
     warnings.push(
@@ -365,19 +409,8 @@ function collectSpellWarnings(
   sheet: CharacterSheet,
   notice: SpellNotice,
 ): string[] {
-  if (notice === 'unsupported') {
-    return collectUnsupportedSpellWarnings(sheet);
-  }
-
-  if (notice === 'pending') {
-    const count = collectSheetSpells(sheet, resolveTotalLevel(sheet)).length;
-
-    return count > 0
-      ? [
-          `Заклинания (${count}) переносятся из компендиума мира; которых в `
-            + 'мире нет, будут заведены в «Мастерской».',
-        ]
-      : [];
+  if (notice === 'unsupported' || notice === 'pending') {
+    return collectPendingSpellWarnings(sheet, notice === 'pending');
   }
 
   return collectSpellResultWarnings(notice);
@@ -420,6 +453,17 @@ export function collectWarnings(
     warnings.push(
       `Вид оружия не узнан: ${unknownWeapons.join(', ')} — бонус мастерства к атаке `
         + 'не добавится, пока вид не выбран в карточке оружия.',
+    );
+  }
+
+  const cardOnlyItems = collectCardOnlyItems(sheet);
+
+  if (cardOnlyItems.length > 0) {
+    warnings.push(
+      `Предметы без активных эффектов (${cardOnlyItems.length}): без подписки `
+        + 'TTG Club сайт не отдаёт эффекты предметов не из SRD — настройте их '
+        + 'вручную или оформите подписку и импортируйте лист заново: '
+        + `${cardOnlyItems.join(', ')}.`,
     );
   }
 

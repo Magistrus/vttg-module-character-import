@@ -1,6 +1,10 @@
 <script setup lang="ts">
   /**
-   * Мастер импорта персонажа: выбор файла → сводка → настройки → импорт.
+   * Мастер импорта персонажа: вход в аккаунт TTG Club → выбор листа с сайта →
+   * сводка → настройки → импорт.
+   *
+   * Лист берётся с сайта через аккаунт, в который пользователь вошёл в VTTG
+   * (`api.account`); не вошёл — мастер объясняет, как войти.
    *
    * Окно рисуется внутри `UDraggableModal` хоста, поэтому здесь только
    * содержимое: ни заголовка, ни кнопки закрытия.
@@ -10,9 +14,10 @@
   import type { ImportResult } from '@/import/runImport';
   import type { SheetSummary } from '@/sheet/parse';
   import type { CharacterSheet } from '@/sheet/schema';
-  import type { VttgModuleApi } from '@/types/vttg';
+  import type { SiteSheetSummary } from '@/site/account';
+  import type { VttgAccountStatus, VttgModuleApi } from '@/types/vttg';
 
-  import { computed, onMounted, ref } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
   import { collectWarnings } from '@/convert/actor';
   import {
@@ -22,7 +27,17 @@
     TARGET_SYSTEM_ID,
   } from '@/import/runImport';
   import { isSpellTransferSupported } from '@/import/spells';
-  import { isSheetFileName, parseSheetFile, summarizeSheet } from '@/sheet/parse';
+  import { summarizeSheet } from '@/sheet/parse';
+  import {
+    ACCOUNT_LOGIN_HINTS,
+    ACCOUNT_UNSUPPORTED_MESSAGE,
+    describeSiteSheet,
+    SITE_SHEET_ACCESS_LABELS,
+    getAccountApi,
+    listSiteSheets,
+    loadSiteSheet,
+    readAccountStatus,
+  } from '@/site/account';
 
   const props = defineProps<{
     /** API модуля, выданное хостом */
@@ -37,12 +52,20 @@
   /** Ключ, под которым в БД мира лежат последние настройки импорта */
   const SETTINGS_KEY = 'import-defaults';
 
+  /** Событие хоста: вход в аккаунт TTG Club изменился */
+  const ACCOUNT_CHANGED_HOOK = 'account:changed';
+
+  /** Секция аккаунта хоста; null — приложение её не даёт */
+  const account = getAccountApi(props.api);
+
+  const accountStatus = ref<VttgAccountStatus | null>(null);
+  const siteSheets = ref<SiteSheetSummary[]>([]);
+  const isLoadingSheets = ref(false);
+  const loadingSheetId = ref<string | null>(null);
   const sheet = ref<CharacterSheet | null>(null);
   const summary = ref<SheetSummary | null>(null);
-  const sourceFileName = ref('');
-  const parseError = ref<string | null>(null);
+  const loadError = ref<string | null>(null);
   const importError = ref<string | null>(null);
-  const isDragging = ref(false);
   const isImporting = ref(false);
   const result = ref<ImportResult | null>(null);
 
@@ -56,6 +79,9 @@
     isPublic: false,
   });
 
+  /** ID подписки на смену входа — чтобы отписаться при закрытии окна */
+  let accountHookId: number | null = null;
+
   /** ID модуля для обращений к настройкам */
   const moduleId = computed(() => props.moduleId ?? FALLBACK_MODULE_ID);
 
@@ -67,10 +93,43 @@
   /** Умеет ли приложение создавать актёров из модуля */
   const isHostSupported = computed(() => isActorWriteSupported(props.api));
 
-  /** Что лист несёт, а импорт не переносит */
+  /** Свои листы — первая группа списка */
+  const ownSheets = computed(() =>
+    siteSheets.value.filter((entry) => entry.access === 'owner'),
+  );
+
+  /** Листы, которые прислали игроки, — вторая группа */
+  const sharedSheets = computed(() =>
+    siteSheets.value.filter((entry) => entry.access !== 'owner'),
+  );
+
+  /** Группы списка листов; пустая группа не показывается */
+  const sheetGroups = computed(() =>
+    [
+      { key: 'own', title: 'Мои листы', sheets: ownSheets.value },
+      { key: 'shared', title: 'Присланные мне', sheets: sharedSheets.value },
+    ].filter((group) => group.sheets.length > 0),
+  );
+
+  /** Можно ли брать листы с сайта */
+  const isAccountReady = computed(() => accountStatus.value?.state === 'ready');
+
+  /** Подсказка, как войти, — когда брать листы нельзя */
+  const loginHint = computed(() => {
+    const state = accountStatus.value?.state;
+
+    return state && state !== 'ready' ? ACCOUNT_LOGIN_HINTS[state] : null;
+  });
+
+  /** Можно ли предложить войти: при выключенном входе — нельзя */
+  const canRequestLogin = computed(
+    () => accountStatus.value?.state !== 'disabled',
+  );
+
   /**
    * Что лист несёт, а импорт не переносит. Про заклинания — по возможностям
-   * приложения: умеет оно отдавать компендиум — заклинания перенесутся.
+   * приложения: умеет оно отдавать компендиум — найдутся и те, которых сайт не
+   * отдал.
    */
   const warnings = computed(() =>
     sheet.value
@@ -89,7 +148,113 @@
       && !result.value,
   );
 
+  /**
+   * Подпись листа в списке.
+   *
+   * @param entry - лист в списке
+   * @returns уровень, вид и классы
+   */
+  function describeSheet(entry: SiteSheetSummary): string {
+    const details = describeSiteSheet(entry) || 'персонаж ещё не собран';
+    const accessLabel = SITE_SHEET_ACCESS_LABELS[entry.access];
+
+    return accessLabel ? `${details} · ${accessLabel}` : details;
+  }
+
+  /**
+   * Текст ошибки для пользователя.
+   *
+   * @param error - пойманная ошибка
+   * @param fallback - что сказать, если у ошибки нет текста
+   * @returns текст ошибки
+   */
+  function toErrorMessage(error: unknown, fallback: string): string {
+    return error instanceof Error ? error.message : fallback;
+  }
+
+  /** Загружает список своих листов с сайта. */
+  async function loadSheetList(): Promise<void> {
+    if (!account) {
+      return;
+    }
+
+    isLoadingSheets.value = true;
+    loadError.value = null;
+
+    try {
+      siteSheets.value = await listSiteSheets(account);
+    } catch (error) {
+      siteSheets.value = [];
+      loadError.value = toErrorMessage(error, 'Не удалось получить листы с сайта');
+    } finally {
+      isLoadingSheets.value = false;
+    }
+  }
+
+  /** Перечитывает вход в аккаунт и, если можно, список листов. */
+  async function refreshAccount(): Promise<void> {
+    if (!account) {
+      return;
+    }
+
+    accountStatus.value = await readAccountStatus(account);
+
+    if (isAccountReady.value) {
+      await loadSheetList();
+    } else {
+      siteSheets.value = [];
+    }
+  }
+
+  /** Просит хост помочь войти в аккаунт. */
+  function requestLogin(): void {
+    account?.requestLogin();
+  }
+
+  /**
+   * Загружает выбранный лист с сайта.
+   *
+   * @param entry - лист в списке
+   */
+  async function selectSheet(entry: SiteSheetSummary): Promise<void> {
+    if (!account || loadingSheetId.value) {
+      return;
+    }
+
+    loadingSheetId.value = entry.id;
+    loadError.value = null;
+    importError.value = null;
+    result.value = null;
+
+    try {
+      const loaded = await loadSiteSheet(account, entry.id);
+
+      sheet.value = loaded.sheet;
+      summary.value = summarizeSheet(loaded.sheet);
+      options.value.name = loaded.sheet.name;
+    } catch (error) {
+      sheet.value = null;
+      summary.value = null;
+      loadError.value = toErrorMessage(error, 'Не удалось загрузить лист');
+    } finally {
+      loadingSheetId.value = null;
+    }
+  }
+
+  /** Возвращает к списку листов. */
+  function backToList(): void {
+    sheet.value = null;
+    summary.value = null;
+    importError.value = null;
+    result.value = null;
+  }
+
   onMounted(async () => {
+    accountHookId =
+      props.api.hooks?.on(ACCOUNT_CHANGED_HOOK, () => {
+        void refreshAccount();
+      }) ?? null;
+
     try {
       const stored = await props.api.settings.get(moduleId.value, SETTINGS_KEY);
 
@@ -101,78 +266,15 @@
     } catch {
       // Настроек ещё нет или их не отдали — работаем со значениями по умолчанию.
     }
+
+    await refreshAccount();
   });
 
-  /**
-   * Разбирает выбранный файл листа персонажа.
-   *
-   * @param file - файл экспорта листа (`.json`)
-   */
-  async function loadSheetFile(file: File): Promise<void> {
-    parseError.value = null;
-    importError.value = null;
-    result.value = null;
-
-    try {
-      const parsed = await parseSheetFile(file);
-
-      sheet.value = parsed;
-      summary.value = summarizeSheet(parsed);
-      sourceFileName.value = file.name;
-      options.value.name = parsed.name;
-    } catch (error) {
-      sheet.value = null;
-      summary.value = null;
-
-      parseError.value =
-        error instanceof Error ? error.message : 'Не удалось разобрать файл';
+  onBeforeUnmount(() => {
+    if (accountHookId !== null) {
+      props.api.hooks?.off(accountHookId);
     }
-  }
-
-  /**
-   * Берёт из набора файлов первый подходящий лист.
-   *
-   * @param files - файлы из input или drop
-   */
-  async function handleFiles(files: FileList | null): Promise<void> {
-    if (!files) {
-      return;
-    }
-
-    const file = Array.from(files).find((entry) => isSheetFileName(entry.name));
-
-    if (!file) {
-      parseError.value = 'Нужен файл .json — экспорт листа персонажа с сайта';
-
-      return;
-    }
-
-    await loadSheetFile(file);
-  }
-
-  /**
-   * Обрабатывает выбор файла через системный диалог.
-   *
-   * @param event - событие input[type=file]
-   */
-  function handleFileInput(event: Event): void {
-    const input = event.target;
-
-    if (input instanceof HTMLInputElement) {
-      void handleFiles(input.files);
-      input.value = '';
-    }
-  }
-
-  /**
-   * Обрабатывает перетаскивание файла в окно.
-   *
-   * @param event - событие drop
-   */
-  function handleDrop(event: DragEvent): void {
-    isDragging.value = false;
-    void handleFiles(event.dataTransfer?.files ?? null);
-  }
+  });
 
   /**
    * Запоминает настройки импорта на будущее.
@@ -220,8 +322,7 @@
 
       rememberOptions();
     } catch (error) {
-      importError.value =
-        error instanceof Error ? error.message : 'Импорт не удался';
+      importError.value = toErrorMessage(error, 'Импорт не удался');
 
       props.api.notifications.error('Импорт не удался', importError.value);
     } finally {
@@ -247,35 +348,95 @@
       Импортированный персонаж может открыться неполным.
     </p>
 
-    <!-- Приём файла -->
-    <label
-      class="ci-drop"
-      :class="{ 'ci-drop--active': isDragging }"
-      @dragover.prevent="isDragging = true"
-      @dragleave.prevent="isDragging = false"
-      @drop.prevent="handleDrop"
-    >
-      <input
-        class="ci-drop__input"
-        type="file"
-        accept=".json,application/json"
-        @change="handleFileInput"
-      >
-
-      <span class="ci-drop__title">
-        Перетащите лист персонажа или нажмите, чтобы выбрать
-      </span>
-
-      <span class="ci-drop__hint">
-        Файл .json — кнопка «Экспорт» на листе персонажа TTG Club
-      </span>
-    </label>
-
     <p
-      v-if="parseError"
+      v-if="!account"
       class="ci-alert ci-alert--error"
     >
-      {{ parseError }}
+      {{ ACCOUNT_UNSUPPORTED_MESSAGE }}
+    </p>
+
+    <!-- Вход в аккаунт -->
+    <div
+      v-else-if="loginHint"
+      class="ci-alert ci-alert--warning"
+    >
+      <p>{{ loginHint }}</p>
+
+      <div class="ci-actions ci-actions--start">
+        <button
+          v-if="canRequestLogin"
+          class="ci-button ci-button--primary"
+          type="button"
+          @click="requestLogin"
+        >
+          Войти
+        </button>
+
+        <button
+          class="ci-button"
+          type="button"
+          @click="refreshAccount"
+        >
+          Проверить снова
+        </button>
+      </div>
+    </div>
+
+    <!-- Листы с сайта -->
+    <div
+      v-else-if="isAccountReady && !summary"
+      class="ci-sheets"
+    >
+      <p class="ci-sheets__hint">
+        Листы персонажа аккаунта {{ accountStatus?.account }} на TTG Club — свои
+        и присланные вам ссылкой «поделиться» (сохраните такой лист у себя на
+        сайте). Выберите, кого импортировать.
+      </p>
+
+      <p
+        v-if="isLoadingSheets"
+        class="ci-sheets__hint"
+      >
+        Загружаем листы…
+      </p>
+
+      <p
+        v-else-if="siteSheets.length === 0 && !loadError"
+        class="ci-sheets__hint"
+      >
+        На сайте у вас ещё нет ни своих, ни присланных листов персонажа.
+      </p>
+
+      <template
+        v-for="group in sheetGroups"
+        :key="group.key"
+      >
+        <p class="ci-sheets__group">
+          {{ group.title }}
+        </p>
+
+        <button
+          v-for="entry in group.sheets"
+          :key="entry.id"
+          class="ci-sheet"
+          type="button"
+          :disabled="loadingSheetId !== null"
+          @click="selectSheet(entry)"
+        >
+          <span class="ci-sheet__name">{{ entry.name }}</span>
+
+          <span class="ci-sheet__meta">
+            {{ loadingSheetId === entry.id ? 'Загружаем…' : describeSheet(entry) }}
+          </span>
+        </button>
+      </template>
+    </div>
+
+    <p
+      v-if="loadError"
+      class="ci-alert ci-alert--error"
+    >
+      {{ loadError }}
     </p>
 
     <!-- Сводка по листу -->
@@ -284,8 +445,15 @@
       class="ci-summary"
     >
       <div class="ci-summary__row">
-        <span class="ci-summary__key">Файл</span>
-        <span class="ci-summary__value">{{ sourceFileName }}</span>
+        <span class="ci-summary__key">Лист</span>
+
+        <button
+          class="ci-link"
+          type="button"
+          @click="backToList"
+        >
+          к списку листов
+        </button>
       </div>
 
       <div class="ci-summary__row">
@@ -320,7 +488,7 @@
         <span class="ci-summary__value">
           {{ summary.hasAvatar
             ? 'есть — станет токеном'
-            : 'в файле нет — задайте аватар на сайте и экспортируйте лист заново' }}
+            : 'нет — задайте портрет на листе на сайте' }}
         </span>
       </div>
 
@@ -473,35 +641,66 @@
     color: var(--ui-text, #e5e7eb);
   }
 
-  .ci-drop {
+  .ci-sheets {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 18px;
-    text-align: center;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+
+  .ci-sheets__hint {
+    font-size: 12px;
+    color: var(--ui-text-muted, #a1a1aa);
+  }
+
+  .ci-sheets__group {
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ui-text-muted, #a1a1aa);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .ci-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    color: inherit;
+    text-align: left;
     cursor: pointer;
-    border: 1px dashed var(--ui-border-accented, #52525b);
-    border-radius: 10px;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
-  }
-
-  .ci-drop:hover,
-  .ci-drop--active {
-    border-color: var(--ui-primary, #3b82f6);
     background-color: var(--ui-bg-elevated, rgb(255 255 255 / 4%));
+    border: 1px solid transparent;
+    border-radius: 10px;
+    transition: border-color 0.15s ease;
   }
 
-  .ci-drop__input {
-    display: none;
+  .ci-sheet:hover:not(:disabled) {
+    border-color: var(--ui-primary, #3b82f6);
   }
 
-  .ci-drop__title {
+  .ci-sheet:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+
+  .ci-sheet__name {
     font-weight: 600;
   }
 
-  .ci-drop__hint {
+  .ci-sheet__meta {
     font-size: 12px;
     color: var(--ui-text-muted, #a1a1aa);
+  }
+
+  .ci-link {
+    padding: 0;
+    color: var(--ui-primary, #3b82f6);
+    cursor: pointer;
+    background: none;
+    border: none;
   }
 
   .ci-summary {
@@ -602,7 +801,13 @@
 
   .ci-actions {
     display: flex;
+    gap: 8px;
     justify-content: flex-end;
+  }
+
+  .ci-actions--start {
+    justify-content: flex-start;
+    margin-top: 8px;
   }
 
   .ci-button {

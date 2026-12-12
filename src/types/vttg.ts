@@ -111,6 +111,47 @@ export interface VttgItemsApi {
   create: (input: VttgItemCreateInput) => Promise<VttgCreatedItem>;
 }
 
+/**
+ * Состояние входа в аккаунт TTG Club у того, кто открыл мир:
+ * - `ready` — вошёл в мир через аккаунт, и у сервера мира есть его свежий токен;
+ * - `no-account` — вошёл в мир паролем мира, без аккаунта;
+ * - `no-token` — аккаунт известен, но панель VTTG давно не обновляла вход;
+ * - `via-site` — вошёл через сайт: токена аккаунта у сервера мира нет;
+ * - `disabled` — вход через аккаунт на этой установке выключен.
+ */
+export type VttgAccountState =
+  | 'ready'
+  | 'no-account'
+  | 'no-token'
+  | 'via-site'
+  | 'disabled';
+
+/** Статус входа в аккаунт TTG Club */
+export interface VttgAccountStatus {
+  /** Состояние входа */
+  state: VttgAccountState;
+  /** Имя аккаунта; null — аккаунт не известен */
+  account: string | null;
+}
+
+/**
+ * Аккаунт TTG Club того, кто открыл мир; 🔒 `ttg-account`.
+ *
+ * Токен аккаунта модулю не отдаётся: запросы к сайту делает сервер мира от
+ * имени владельца сессии и только по белому списку путей хоста. Тела ответов
+ * приходят как есть — модуль разбирает их своей схемой.
+ */
+export interface VttgAccountApi {
+  /** Вошёл ли пользователь в аккаунт и можно ли ходить на сайт */
+  getStatus: () => Promise<VttgAccountStatus>;
+  /** Свои листы персонажа (`GET /api/v2/vttg/character-sheets`) */
+  listCharacterSheets: () => Promise<unknown>;
+  /** Лист для импорта (`GET /api/v2/vttg/character-sheets/{id}`) */
+  getCharacterSheet: (sheetId: string) => Promise<unknown>;
+  /** Подсказывает пользователю, как войти, — по текущему состоянию входа */
+  requestLogin: () => void;
+}
+
 /** Часть `ClientModuleAPI`, которой пользуется модуль. */
 export interface VttgModuleApi {
   /**
@@ -122,6 +163,24 @@ export interface VttgModuleApi {
    * секции сам и объясняет пользователю, что делать.
    */
   actors?: VttgActorsApi;
+
+  /**
+   * Аккаунт TTG Club. Необязательна по той же причине, что и `actors`: без неё
+   * лист с сайта взять нечем, и мастер импорта объясняет, какое нужно
+   * приложение.
+   */
+  account?: VttgAccountApi;
+
+  /**
+   * Хуки хоста. Модулю нужен только `account:changed` — перерисовать мастер
+   * после входа в аккаунт.
+   */
+  hooks?: {
+    /** Подписка на событие; возвращает id подписки */
+    on: (event: string, handler: (...args: unknown[]) => void) => number;
+    /** Отписка */
+    off: (hookId: number) => void;
+  };
 
   /**
    * Компендиум: чтение. Необязательна по той же причине, что и `actors`: в

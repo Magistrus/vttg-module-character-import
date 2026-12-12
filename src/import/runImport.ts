@@ -77,15 +77,16 @@ export async function runImport(
   const actorName = options.name.trim() || sheet.name;
   const avatar = await importAvatar(api, sheet.avatarUrl, actorName);
 
-  // Заклинания — до актёра: недостающие заводятся в «Мастерской», и на лист
-  // ложатся уже готовые записи. Если актёра потом не примут, заведённые
-  // заклинания останутся в мире и следующий импорт найдёт их, а не продублирует.
+  // Заклинания — до актёра: что сайт отдал записью, ложится как есть,
+  // недостающие заводятся в «Мастерской», и на лист ложатся уже готовые записи.
+  // Если актёра потом не примут, заведённые заклинания останутся в мире и
+  // следующий импорт найдёт их, а не продублирует.
   const spellImport = await importSpells(api, sheet);
 
   const { actor, warnings } = buildActorDraft(sheet, options, {
     ownerId,
     avatar: avatar.path,
-    ...(spellImport ? { spellImport } : {}),
+    spellImport,
   });
 
   const created = await actors.create(actor);

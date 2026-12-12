@@ -238,6 +238,12 @@ const inventoryItemSchema = z
     requiresAttunement: z.boolean().optional(),
     attuned: z.boolean().optional(),
     passiveNote: z.string().optional(),
+    // Заряды и использования предмета: на листе — текущий запас
+    charges: z
+      .object({ current: z.number(), max: z.number() })
+      .passthrough()
+      .nullable()
+      .optional(),
     // Своё описание есть у предметов, созданных на сайте (`custom:…`)
     description: z.array(richNodeSchema).optional(),
     bonuses: z.array(itemBonusSchema).optional(),
@@ -280,6 +286,13 @@ export const characterSheetSchema = z
     // `convert/effects`: один непонятный эффект не должен отклонять лист.
     activeEffects: z.array(z.unknown()).optional(),
     spells: z.array(z.unknown()).optional(),
+    // Заклинания листа целиком в форме VTTG (ответ сайта, `site/account`);
+    // разбирает их `spells/embedded`: одна непонятная запись не должна
+    // отклонять лист.
+    vttgSpells: z.array(z.unknown()).optional(),
+    // Предметы инвентаря в форме VTTG (ответ сайта); разбирает их
+    // `items/embedded`.
+    vttgItems: z.array(z.unknown()).optional(),
     spellSlots: z.array(z.unknown()).optional(),
     spellcasting: z
       .object({
