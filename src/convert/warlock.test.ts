@@ -63,7 +63,7 @@ describe.skipIf(!warlock.available)('лист колдуна', () => {
     expect(summarizeSheet(sheet).spellCount).toBe(7);
     expect(warnings).toContainEqual(expect.stringContaining('Заклинания (5)'));
     expect(warnings).toContainEqual(
-      expect.stringMatching(/^Свои заклинания с сайта \(2\)/),
+      expect.stringMatching(/^Заклинания-копии с сайта \(2\)/),
     );
   });
 
