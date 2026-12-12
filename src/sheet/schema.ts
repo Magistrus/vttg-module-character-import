@@ -280,9 +280,6 @@ export const characterSheetSchema = z
     // `convert/effects`: один непонятный эффект не должен отклонять лист.
     activeEffects: z.array(z.unknown()).optional(),
     spells: z.array(z.unknown()).optional(),
-    // Заклинания листа целиком в форме VTTG (экспорт сайта); разбирает их
-    // `spells/embedded`: одна непонятная запись не должна отклонять лист.
-    vttgSpells: z.array(z.unknown()).optional(),
     spellSlots: z.array(z.unknown()).optional(),
     spellcasting: z
       .object({

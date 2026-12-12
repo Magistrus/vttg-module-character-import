@@ -27,7 +27,6 @@ import { isDataUrl } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
 import { richTextToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
-import { readEmbeddedSpells } from '@/spells/embedded';
 import { isCustomSpellUrl } from '@/spells/match';
 
 import { buildBackground, buildClasses, buildSpecies } from './classes';
@@ -294,75 +293,36 @@ function resolveInitiativeAbility(
 
 /**
  * Что известно о переносе заклинаний к моменту предупреждений:
- * - `unsupported` — до импорта; приложение не даёт модулю компендиум, и
- *   перенесутся только заклинания, которые файл листа несёт целиком;
- * - `pending` — до импорта; чего нет в файле, найдётся в компендиуме;
+ * - `unsupported` — приложение не даёт модулю компендиум, переносить нечем;
+ * - `pending` — перенос будет (предупреждение до импорта);
  * - итог переноса — после импорта.
  */
 export type SpellNotice = 'unsupported' | 'pending' | SpellImportResult;
 
 /**
- * Предупреждение о заклинаниях из файла без механики и эффектов.
- *
- * @param names - названия заклинаний
- * @returns предупреждение
- */
-function buildCardOnlyWarning(names: readonly string[]): string {
-  return (
-    `Заклинания без механики и эффектов (${names.length}): файл скачан без `
-    + 'подписки, и у заклинаний не из SRD в нём только описание — урон, '
-    + 'спасброски и эффекты настройте вручную или скачайте лист с подпиской: '
-    + `${names.join(', ')}.`
-  );
-}
-
-/**
- * Предупреждения о заклинаниях до импорта: что ляжет из файла, что придётся
- * искать в каталоге мира и что перенести нечем.
+ * Предупреждения о заклинаниях, когда перенести их нечем.
  *
  * @param sheet - лист персонажа
- * @param isCatalogAvailable - даёт ли приложение компендиум мира
  * @returns предупреждения
  */
-function collectPendingSpellWarnings(
-  sheet: CharacterSheet,
-  isCatalogAvailable: boolean,
-): string[] {
+function collectUnsupportedSpellWarnings(sheet: CharacterSheet): string[] {
   const spells = collectSheetSpells(sheet, resolveTotalLevel(sheet));
-  const embedded = readEmbeddedSpells(sheet);
+  const bookSpells = spells.filter((spell) => !isCustomSpellUrl(spell.url));
+  const customSpells = spells.filter((spell) => isCustomSpellUrl(spell.url));
   const warnings: string[] = [];
-
-  const cardOnly = spells.filter(
-    (spell) => spell.url !== undefined && embedded.get(spell.url)?.isCardOnly,
-  );
-
-  if (cardOnly.length > 0) {
-    warnings.push(buildCardOnlyWarning(cardOnly.map((spell) => spell.name)));
-  }
-
-  const notInFile = spells.filter(
-    (spell) => spell.url === undefined || !embedded.has(spell.url),
-  );
-
-  const bookSpells = notInFile.filter((spell) => !isCustomSpellUrl(spell.url));
-  const customSpells = notInFile.filter((spell) => isCustomSpellUrl(spell.url));
 
   if (bookSpells.length > 0) {
     warnings.push(
-      isCatalogAvailable
-        ? `Заклинаний (${bookSpells.length}) нет в файле листа — они ищутся в `
-          + 'компендиуме мира, а которых там нет, будут заведены в «Мастерской».'
-        : `Заклинания (${bookSpells.length}) не переносятся: в файле листа их нет, `
-          + 'а компендиум мира это приложение модулю не даёт — скачайте JSON '
-          + 'листа с сайта заново, свежий экспорт несёт заклинания целиком: '
-          + `${bookSpells.map((spell) => spell.name).join(', ')}.`,
+      `Заклинания (${bookSpells.length}) не переносятся: это приложение не даёт `
+        + 'модулю компендиум мира — добавьте их персонажу из компендиума после '
+        + `импорта: ${bookSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
 
   if (customSpells.length > 0) {
     warnings.push(
-      `Свои заклинания с сайта (${customSpells.length}) собираются из полей листа `
-        + 'и заводятся в «Мастерской» мира — проверьте их после импорта: '
+      `Заклинания-копии с сайта (${customSpells.length}) не переносятся: у них `
+        + 'нет книжной ссылки — поищите их в компендиуме по названию: '
         + `${customSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
@@ -378,10 +338,6 @@ function collectPendingSpellWarnings(
  */
 function collectSpellResultWarnings(result: SpellImportResult): string[] {
   const warnings: string[] = [];
-
-  if (result.cardOnly.length > 0) {
-    warnings.push(buildCardOnlyWarning(result.cardOnly));
-  }
 
   if (result.createdInWorkshop.length > 0) {
     warnings.push(
@@ -409,8 +365,19 @@ function collectSpellWarnings(
   sheet: CharacterSheet,
   notice: SpellNotice,
 ): string[] {
-  if (notice === 'unsupported' || notice === 'pending') {
-    return collectPendingSpellWarnings(sheet, notice === 'pending');
+  if (notice === 'unsupported') {
+    return collectUnsupportedSpellWarnings(sheet);
+  }
+
+  if (notice === 'pending') {
+    const count = collectSheetSpells(sheet, resolveTotalLevel(sheet)).length;
+
+    return count > 0
+      ? [
+          `Заклинания (${count}) переносятся из компендиума мира; которых в `
+            + 'мире нет, будут заведены в «Мастерской».',
+        ]
+      : [];
   }
 
   return collectSpellResultWarnings(notice);
