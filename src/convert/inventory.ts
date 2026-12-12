@@ -1,10 +1,16 @@
 /**
  * Инвентарь: лист TTG Club → `actor.equipment`.
  *
- * Предметы собираются по форме предметов системы (`src/engine/srd/*`): id
- * совпадает со слагом сайта (`greatsword-phb`), оружие несёт `damageParts`,
- * доспех — `baseArmorAC`/`maxDexBonus`, магический бонус превращается в
- * активный эффект предмета, который переносится на носителя при экипировке.
+ * Каталожный предмет, который сайт отдал записью компендиума VTTG
+ * (`vttgItems`, см. `items/embedded`), ложится этой записью как есть: лист даёт
+ * ему только своё состояние — количество, экипировку, настройку, остаток
+ * зарядов.
+ *
+ * Остальные предметы (свои, скрытые на сайте) собираются из полей листа по
+ * форме предметов системы (`src/engine/srd/*`): id совпадает со слагом сайта
+ * (`greatsword-phb`), оружие несёт `damageParts`, доспех —
+ * `baseArmorAC`/`maxDexBonus`, магический бонус превращается в активный эффект
+ * предмета, который переносится на носителя при экипировке.
  *
  * @module convert/inventory
  */
@@ -20,6 +26,11 @@ import type {
   DndWeaponCategory,
 } from '@/types/dnd5e';
 
+import type { EmbeddedItem, EmbeddedItems } from '@/items/embedded';
+
+import { z } from 'zod';
+
+import { findEmbeddedItem, readEmbeddedItems } from '@/items/embedded';
 import { richTextToMarkdown } from '@/sheet/richText';
 
 import { buildItemSheetEffects } from './effects';
@@ -51,6 +62,29 @@ const RARITY_BY_LABEL: ReadonlyArray<[string, DndItemRarity]> = [
   ['легендарн', 'legendary'],
   ['артефакт', 'artifact'],
 ];
+
+/** Редкости системы — для проверки поля записи с сайта */
+const ITEM_RARITIES: readonly DndItemRarity[] = [
+  'none',
+  'common',
+  'uncommon',
+  'rare',
+  'very-rare',
+  'legendary',
+  'artifact',
+];
+
+/** Заряды записи с сайта: остаток на листе переносится поверх них */
+const recordUsesSchema = z
+  .object({ max: z.number(), current: z.number() })
+  .passthrough();
+
+/**
+ * Предмет актёра. Запись с сайта несёт и поля, которых модуль не знает
+ * (`uses`, `passive`, `container`…): система их понимает, и они переносятся
+ * как есть.
+ */
+export type ActorEquipmentItem = DndGameItem & Readonly<Record<string, unknown>>;
 
 /** Подписи типов доспеха с листа → категории снаряжения системы */
 const ARMOR_CATEGORY_BY_LABEL: ReadonlyArray<[string, DndEquipmentCategory]> = [
@@ -384,24 +418,136 @@ function resolveItemId(item: SheetInventoryItem, index: number): string {
 }
 
 /**
+ * Эффекты предмета из полей листа: снимок эффектов, а без него — числовые
+ * бонусы.
+ *
+ * @param item - предмет с листа
+ * @param itemId - идентификатор собранного предмета
+ * @returns активные эффекты предмета
+ */
+function buildSheetItemEffects(
+  item: SheetInventoryItem,
+  itemId: string,
+): DndItemActiveEffect[] {
+  return hasEffectSnapshot(item)
+    ? buildItemSheetEffects(item.activeEffects, item.name, itemId).effects
+    : buildItemEffects(item, itemId);
+}
+
+/**
+ * Редкость из записи, если это редкость системы.
+ *
+ * @param value - поле `rarity` записи
+ * @returns редкость или undefined
+ */
+function toItemRarity(value: unknown): DndItemRarity | undefined {
+  return ITEM_RARITIES.find((rarity) => rarity === value);
+}
+
+/**
+ * Заряды записи с остатком с листа: сайт ведёт текущий запас, компендиум
+ * знает только полный.
+ *
+ * @param uses - поле `uses` записи
+ * @param item - предмет с листа
+ * @returns заряды для предмета актёра или undefined, если их нет
+ */
+function overlaySheetCharges(
+  uses: unknown,
+  item: SheetInventoryItem,
+): Record<string, unknown> | undefined {
+  const parsed = recordUsesSchema.safeParse(uses);
+
+  if (!parsed.success) {
+    return undefined;
+  }
+
+  const current = item.charges?.current;
+
+  return current === undefined
+    ? parsed.data
+    : { ...parsed.data, current: Math.min(Math.max(current, 0), parsed.data.max) };
+}
+
+/**
+ * Собирает предмет из записи компендиума: запись как есть, поверх — состояние
+ * с листа.
+ *
+ * У записи без эффектов (у пользователя нет подписки) эффекты берутся из листа,
+ * как при сборке из полей: сайт без подписки вырезает их и там, так что
+ * остаются только эффекты своего контента.
+ *
+ * @param item - предмет с листа
+ * @param itemId - идентификатор предмета актёра
+ * @param embedded - запись предмета
+ * @returns предмет для `actor.equipment`
+ */
+function buildEmbeddedInventoryItem(
+  item: SheetInventoryItem,
+  itemId: string,
+  embedded: EmbeddedItem,
+): ActorEquipmentItem {
+  const { record } = embedded;
+  const recordDescription =
+    typeof record.description === 'string' ? record.description.trim() : '';
+  const description = [recordDescription, item.passiveNote?.trim() ?? '']
+    .filter((part) => part.length > 0)
+    .join('\n\n');
+  const isAttunable =
+    record.magicAttunement === 'required' || item.requiresAttunement === true;
+  const uses = overlaySheetCharges(record.uses, item);
+  const sheetEffects = embedded.isCardOnly
+    ? buildSheetItemEffects(item, itemId)
+    : [];
+
+  return {
+    ...record,
+    id: itemId,
+    name: item.name,
+    description,
+    type: embedded.type,
+    quantity: item.quantity ?? 1,
+    weight: typeof record.weight === 'number' ? record.weight : item.weight ?? 0,
+    cost: typeof record.cost === 'string' ? record.cost : item.cost ?? '',
+    rarity: toItemRarity(record.rarity) ?? resolveRarity(item.typesLabel),
+    equipped: item.equipped ?? false,
+    // Запись компендиума только для чтения, а предмет актёра — его собственный.
+    isReadOnly: false,
+    ...(isAttunable
+      ? {
+          magicAttunement: 'required' as const,
+          isAttuned: item.attuned ?? false,
+        }
+      : {}),
+    ...(uses ? { uses } : {}),
+    ...(sheetEffects.length > 0 ? { activeEffects: sheetEffects } : {}),
+  };
+}
+
+/**
  * Переводит один предмет листа в предмет инвентаря актёра.
  *
  * @param item - предмет с листа
  * @param index - его позиция в инвентаре (запасной источник идентификатора)
+ * @param embedded - запись предмета в форме компендиума, если сайт её отдал
  * @returns предмет для `actor.equipment`
  */
 export function buildInventoryItem(
   item: SheetInventoryItem,
   index: number,
-): DndGameItem {
+  embedded?: EmbeddedItem,
+): ActorEquipmentItem {
   const itemId = resolveItemId(item, index);
+
+  if (embedded) {
+    return buildEmbeddedInventoryItem(item, itemId, embedded);
+  }
+
   const type = resolveItemType(item);
   const isMagical = item.category === MAGIC_ITEM_CATEGORY;
   const equipmentCategory = resolveEquipmentCategory(item);
   const damageParts = buildDamageParts(item);
-  const effects = hasEffectSnapshot(item)
-    ? buildItemSheetEffects(item.activeEffects, item.name, itemId).effects
-    : buildItemEffects(item, itemId);
+  const effects = buildSheetItemEffects(item, itemId);
   const dexterityMod = item.armor?.dexterityMod ?? 'full';
   const weaponBaseType =
     type === 'weapon' ? resolveWeaponBaseType(item.url, item.name) : undefined;
@@ -458,10 +604,42 @@ export function buildInventoryItem(
  * @param sheet - лист персонажа
  * @returns предметы для `actor.equipment`
  */
-export function buildInventory(sheet: CharacterSheet): DndGameItem[] {
+export function buildInventory(sheet: CharacterSheet): ActorEquipmentItem[] {
+  const embedded = readEmbeddedItems(sheet);
+
   return (sheet.inventory ?? []).map((item, index) =>
-    buildInventoryItem(item, index),
+    buildInventoryItem(item, index, findEmbeddedItem(embedded, item)),
   );
+}
+
+/**
+ * Собирается ли механика предмета из полей листа: свой предмет, предмет без
+ * записи или запись без эффектов. Предмет, целиком пришедший записью, листа не
+ * читает — о его полях предупреждать не о чем.
+ *
+ * @param embedded - предметы листа в форме VTTG
+ * @param item - предмет с листа
+ * @returns true — эффекты и вид оружия берутся с листа
+ */
+function readsSheetMechanics(
+  embedded: EmbeddedItems,
+  item: SheetInventoryItem,
+): boolean {
+  return findEmbeddedItem(embedded, item)?.isCardOnly ?? true;
+}
+
+/**
+ * Предметы, записи которых пришли без эффектов: у пользователя нет подписки.
+ *
+ * @param sheet - лист персонажа
+ * @returns названия таких предметов
+ */
+export function collectCardOnlyItems(sheet: CharacterSheet): string[] {
+  const embedded = readEmbeddedItems(sheet);
+
+  return (sheet.inventory ?? [])
+    .filter((item) => findEmbeddedItem(embedded, item)?.isCardOnly === true)
+    .map((item) => item.name);
 }
 
 /**
@@ -471,13 +649,16 @@ export function buildInventory(sheet: CharacterSheet): DndGameItem[] {
  * @returns предупреждения для мастера импорта
  */
 export function collectItemEffectWarnings(sheet: CharacterSheet): string[] {
-  return (sheet.inventory ?? []).flatMap(
-    (item, index) =>
-      buildItemSheetEffects(
-        item.activeEffects,
-        item.name,
-        resolveItemId(item, index),
-      ).warnings,
+  const embedded = readEmbeddedItems(sheet);
+
+  return (sheet.inventory ?? []).flatMap((item, index) =>
+    readsSheetMechanics(embedded, item)
+      ? buildItemSheetEffects(
+          item.activeEffects,
+          item.name,
+          resolveItemId(item, index),
+        ).warnings
+      : [],
   );
 }
 
@@ -489,12 +670,22 @@ export function collectItemEffectWarnings(sheet: CharacterSheet): string[] {
  * @returns названия такого оружия
  */
 export function collectUnknownWeapons(sheet: CharacterSheet): string[] {
+  const embedded = readEmbeddedItems(sheet);
+
   return (sheet.inventory ?? [])
-    .filter(
-      (item) =>
+    .filter((item) => {
+      // Оружие с записью несёт вид в ней (`baseType`) — угадывать не нужно.
+      const record = findEmbeddedItem(embedded, item)?.record;
+
+      if (record) {
+        return record.type === 'weapon' && typeof record.baseType !== 'string';
+      }
+
+      return (
         resolveItemType(item) === 'weapon'
-        && !resolveWeaponBaseType(item.url, item.name),
-    )
+        && !resolveWeaponBaseType(item.url, item.name)
+      );
+    })
     .map((item) => item.name);
 }
 
@@ -505,13 +696,19 @@ export function collectUnknownWeapons(sheet: CharacterSheet): string[] {
  * @returns названия предметов с непонятыми бонусами
  */
 export function collectUnmappedBonusItems(sheet: CharacterSheet): string[] {
+  const embedded = readEmbeddedItems(sheet);
   const names: string[] = [];
 
   for (const item of sheet.inventory ?? []) {
     const bonuses = item.bonuses ?? [];
 
-    // Эффекты такого предмета переносятся снимком, о нём свои предупреждения.
-    if (bonuses.length === 0 || hasEffectSnapshot(item)) {
+    // Эффекты такого предмета переносятся снимком, о нём свои предупреждения;
+    // у предмета с записью эффекты свои, бонусы листа не читаются.
+    if (
+      bonuses.length === 0
+      || hasEffectSnapshot(item)
+      || !readsSheetMechanics(embedded, item)
+    ) {
       continue;
     }
 

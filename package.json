@@ -1,6 +1,6 @@
 {
   "name": "vttg-module-character-import",
-  "version": "0.5.4",
+  "version": "0.5.6",
   "description": "Импорт персонажей с листа TTG Club (JSON) в Virtual TTG",
   "type": "module",
   "private": true,

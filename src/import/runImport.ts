@@ -10,9 +10,11 @@
 
 import type { CharacterSheet } from '@/sheet/schema';
 import type { ImportOptions } from '@/convert/actor';
+import type { SheetSource } from '@/link/sheetLink';
 import type { VttgModuleApi } from '@/types/vttg';
 
 import { buildActorDraft } from '@/convert/actor';
+import { buildSheetLink, SHEET_LINK_FIELD } from '@/link/sheetLink';
 
 import { importAvatar } from './avatar';
 import { importSpells } from './spells';
@@ -58,6 +60,8 @@ export interface ImportResult {
  * @param api - API модуля от хоста
  * @param sheet - разобранный лист персонажа
  * @param options - настройки импорта
+ * @param source - лист на сайте: актёр получает о нём пометку, по которой его
+ *   потом можно обновить (см. `link/sheetLink`)
  * @returns итог импорта
  * @throws Error если хост не поддерживает запись актёров или сервер не
  *   подтвердил создание
@@ -66,6 +70,7 @@ export async function runImport(
   api: VttgModuleApi,
   sheet: CharacterSheet,
   options: ImportOptions,
+  source: SheetSource,
 ): Promise<ImportResult> {
   const actors = api.actors;
 
@@ -77,18 +82,20 @@ export async function runImport(
   const actorName = options.name.trim() || sheet.name;
   const avatar = await importAvatar(api, sheet.avatarUrl, actorName);
 
-  // Заклинания — до актёра: недостающие заводятся в «Мастерской», и на лист
-  // ложатся уже готовые записи. Если актёра потом не примут, заведённые
-  // заклинания останутся в мире и следующий импорт найдёт их, а не продублирует.
+  // Заклинания — до актёра: что сайт отдал записью, ложится как есть,
+  // недостающие заводятся в «Мастерской», и на лист ложатся уже готовые записи.
+  // Если актёра потом не примут, заведённые заклинания останутся в мире и
+  // следующий импорт найдёт их, а не продублирует.
   const spellImport = await importSpells(api, sheet);
 
   const { actor, warnings } = buildActorDraft(sheet, options, {
     ownerId,
     avatar: avatar.path,
-    ...(spellImport ? { spellImport } : {}),
+    spellImport,
   });
 
-  const created = await actors.create(actor);
+  const link = buildSheetLink(source, options, actor);
+  const created = await actors.create({ ...actor, [SHEET_LINK_FIELD]: link });
 
   return {
     actorId: created.id,
