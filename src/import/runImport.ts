@@ -10,9 +10,11 @@
 
 import type { CharacterSheet } from '@/sheet/schema';
 import type { ImportOptions } from '@/convert/actor';
+import type { SheetSource } from '@/link/sheetLink';
 import type { VttgModuleApi } from '@/types/vttg';
 
 import { buildActorDraft } from '@/convert/actor';
+import { buildSheetLink, SHEET_LINK_FIELD } from '@/link/sheetLink';
 
 import { importAvatar } from './avatar';
 import { importSpells } from './spells';
@@ -58,6 +60,8 @@ export interface ImportResult {
  * @param api - API модуля от хоста
  * @param sheet - разобранный лист персонажа
  * @param options - настройки импорта
+ * @param source - лист на сайте: актёр получает о нём пометку, по которой его
+ *   потом можно обновить (см. `link/sheetLink`)
  * @returns итог импорта
  * @throws Error если хост не поддерживает запись актёров или сервер не
  *   подтвердил создание
@@ -66,6 +70,7 @@ export async function runImport(
   api: VttgModuleApi,
   sheet: CharacterSheet,
   options: ImportOptions,
+  source: SheetSource,
 ): Promise<ImportResult> {
   const actors = api.actors;
 
@@ -89,7 +94,8 @@ export async function runImport(
     spellImport,
   });
 
-  const created = await actors.create(actor);
+  const link = buildSheetLink(source, options, actor);
+  const created = await actors.create({ ...actor, [SHEET_LINK_FIELD]: link });
 
   return {
     actorId: created.id,

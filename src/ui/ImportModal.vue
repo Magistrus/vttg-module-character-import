@@ -3,6 +3,10 @@
    * Мастер импорта персонажа: вход в аккаунт TTG Club → выбор листа с сайта →
    * сводка → настройки → импорт.
    *
+   * Лист, уже импортированный в мир, мастер узнаёт по пометке на актёре
+   * (`link/sheetLink`): показывает, что лист изменился на сайте, и предлагает
+   * обновить актёра вместо создания второго.
+   *
    * Лист берётся с сайта через аккаунт, в который пользователь вошёл в VTTG
    * (`api.account`); не вошёл — мастер объясняет, как войти.
    *
@@ -12,9 +16,11 @@
 
   import type { ImportOptions } from '@/convert/actor';
   import type { ImportResult } from '@/import/runImport';
+  import type { UpdateResult } from '@/import/runUpdate';
+  import type { LinkedActor, SheetSource } from '@/link/sheetLink';
   import type { SheetSummary } from '@/sheet/parse';
   import type { CharacterSheet } from '@/sheet/schema';
-  import type { SiteSheetSummary } from '@/site/account';
+  import type { SiteSheet, SiteSheetSummary } from '@/site/account';
   import type { VttgAccountStatus, VttgModuleApi } from '@/types/vttg';
 
   import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
@@ -27,6 +33,12 @@
     TARGET_SYSTEM_ID,
   } from '@/import/runImport';
   import { isSpellTransferSupported } from '@/import/spells';
+  import { runUpdate } from '@/import/runUpdate';
+  import {
+    findLinkedActors,
+    isActorOutdated,
+    SHEET_LINK_FIELD,
+  } from '@/link/sheetLink';
   import { summarizeSheet } from '@/sheet/parse';
   import {
     ACCOUNT_LOGIN_HINTS,
@@ -63,6 +75,12 @@
   const isLoadingSheets = ref(false);
   const loadingSheetId = ref<string | null>(null);
   const sheet = ref<CharacterSheet | null>(null);
+  const siteSheet = ref<SiteSheet | null>(null);
+  const linkedActors = ref<LinkedActor[]>([]);
+  /** Актёр, которого обновить; null — создать нового */
+  const updateTargetId = ref<string | null>(null);
+  const keepHitPoints = ref(true);
+  const updateResult = ref<UpdateResult | null>(null);
   const summary = ref<SheetSummary | null>(null);
   const loadError = ref<string | null>(null);
   const importError = ref<string | null>(null);
@@ -111,6 +129,36 @@
     ].filter((group) => group.sheets.length > 0),
   );
 
+  /**
+   * Актёры мира, импортированные с листа.
+   *
+   * @param sheetId - id листа на сайте
+   * @returns актёры с пометкой об этом листе
+   */
+  function linkedActorsOf(sheetId: string): LinkedActor[] {
+    return linkedActors.value.filter(
+      (actor) => actor[SHEET_LINK_FIELD].sheetId === sheetId,
+    );
+  }
+
+  /** Сколько актёров мира отстали от своих листов на сайте */
+  const outdatedCount = computed(
+    () =>
+      siteSheets.value.filter((entry) =>
+        linkedActorsOf(entry.id).some((actor) =>
+          isActorOutdated(actor, entry.version),
+        ),
+      ).length,
+  );
+
+  /** Актёры мира, импортированные с выбранного листа */
+  const selectedLinkedActors = computed(() =>
+    siteSheet.value ? linkedActorsOf(siteSheet.value.id) : [],
+  );
+
+  /** Обновляем актёра, а не создаём нового */
+  const isUpdateMode = computed(() => updateTargetId.value !== null);
+
   /** Можно ли брать листы с сайта */
   const isAccountReady = computed(() => accountStatus.value?.state === 'ready');
 
@@ -145,8 +193,18 @@
       Boolean(sheet.value)
       && isHostSupported.value
       && !isImporting.value
-      && !result.value,
+      && !result.value
+      && !updateResult.value,
   );
+
+  /** Подпись главной кнопки */
+  const submitLabel = computed(() => {
+    if (isImporting.value) {
+      return isUpdateMode.value ? 'Обновление…' : 'Импорт…';
+    }
+
+    return isUpdateMode.value ? 'Обновить актёра' : 'Импортировать';
+  });
 
   /**
    * Подпись листа в списке.
@@ -159,6 +217,46 @@
     const accessLabel = SITE_SHEET_ACCESS_LABELS[entry.access];
 
     return accessLabel ? `${details} · ${accessLabel}` : details;
+  }
+
+  /**
+   * Что с листом в мире: импортирован ли и не отстал ли актёр.
+   *
+   * @param entry - лист в списке
+   * @returns подпись или пустая строка, если актёра с листа в мире нет
+   */
+  function describeWorldState(entry: SiteSheetSummary): string {
+    const actors = linkedActorsOf(entry.id);
+
+    if (actors.length === 0) {
+      return '';
+    }
+
+    const names = actors.map((actor) => actor.name).join(', ');
+    const isOutdated = actors.some((actor) => isActorOutdated(actor, entry.version));
+
+    return isOutdated
+      ? `В мире: ${names} — лист обновился на сайте`
+      : `В мире: ${names}`;
+  }
+
+  /**
+   * Подпись актёра в выборе «обновить».
+   *
+   * @param actor - актёр мира
+   * @returns имя и отметка, отстал ли он
+   */
+  function describeLinkedActor(actor: LinkedActor): string {
+    const version = siteSheet.value?.version ?? 0;
+
+    return isActorOutdated(actor, version)
+      ? `Обновить «${actor.name}» — лист изменился на сайте`
+      : `Обновить «${actor.name}» — изменений на сайте нет`;
+  }
+
+  /** Перечитывает актёров мира с пометками о листах. */
+  function refreshLinkedActors(): void {
+    linkedActors.value = findLinkedActors(props.api);
   }
 
   /**
@@ -198,6 +296,7 @@
     }
 
     accountStatus.value = await readAccountStatus(account);
+    refreshLinkedActors();
 
     if (isAccountReady.value) {
       await loadSheetList();
@@ -225,15 +324,24 @@
     loadError.value = null;
     importError.value = null;
     result.value = null;
+    updateResult.value = null;
 
     try {
       const loaded = await loadSiteSheet(account, entry.id);
+      const linked = linkedActorsOf(loaded.id);
 
+      siteSheet.value = loaded;
+      // Уже импортированный лист по умолчанию обновляет актёра, и в первую
+      // очередь того, кто отстал.
+      updateTargetId.value =
+        (linked.find((actor) => isActorOutdated(actor, loaded.version)) ?? linked[0])
+          ?.id ?? null;
       sheet.value = loaded.sheet;
       summary.value = summarizeSheet(loaded.sheet);
       options.value.name = loaded.sheet.name;
     } catch (error) {
       sheet.value = null;
+      siteSheet.value = null;
       summary.value = null;
       loadError.value = toErrorMessage(error, 'Не удалось загрузить лист');
     } finally {
@@ -244,9 +352,21 @@
   /** Возвращает к списку листов. */
   function backToList(): void {
     sheet.value = null;
+    siteSheet.value = null;
     summary.value = null;
     importError.value = null;
     result.value = null;
+    updateResult.value = null;
+    refreshLinkedActors();
+  }
+
+  /**
+   * Выбирает, что сделать с листом: обновить актёра или создать нового.
+   *
+   * @param actorId - актёр, которого обновить; null — создать нового
+   */
+  function selectUpdateTarget(actorId: string | null): void {
+    updateTargetId.value = actorId;
   }
 
   onMounted(async () => {
@@ -297,11 +417,47 @@
       });
   }
 
-  /** Запускает импорт с текущими настройками. */
-  async function startImport(): Promise<void> {
-    const parsedSheet = sheet.value;
+  /**
+   * Лист на сайте для пометки актёра.
+   *
+   * @param loaded - загруженный лист
+   * @returns источник для `link/sheetLink`
+   */
+  function toSheetSource(loaded: SiteSheet): SheetSource {
+    return {
+      sheetId: loaded.id,
+      version: loaded.version,
+      updatedAt: loaded.updatedAt,
+      avatarUrl: loaded.sheet.avatarUrl,
+    };
+  }
 
-    if (!parsedSheet || !canImport.value) {
+  /**
+   * Обновляет выбранного актёра по загруженному листу.
+   *
+   * @param loaded - загруженный лист
+   * @param target - актёр мира
+   */
+  async function startUpdate(loaded: SiteSheet, target: LinkedActor): Promise<void> {
+    const updated = await runUpdate(props.api, target, loaded.sheet, toSheetSource(loaded), {
+      keepHitPoints: keepHitPoints.value,
+    });
+
+    updateResult.value = updated;
+
+    props.api.notifications.success(
+      'Персонаж обновлён',
+      `${updated.actorName}: черт — ${updated.featureCount}, `
+        + `предметов — ${updated.itemCount}, `
+        + `заклинаний — ${updated.spellCount}`,
+    );
+  }
+
+  /** Запускает импорт или обновление с текущими настройками. */
+  async function startImport(): Promise<void> {
+    const loaded = siteSheet.value;
+
+    if (!loaded || !canImport.value) {
       return;
     }
 
@@ -309,7 +465,22 @@
     importError.value = null;
 
     try {
-      const imported = await runImport(props.api, parsedSheet, options.value);
+      const target = selectedLinkedActors.value.find(
+        (actor) => actor.id === updateTargetId.value,
+      );
+
+      if (target) {
+        await startUpdate(loaded, target);
+
+        return;
+      }
+
+      const imported = await runImport(
+        props.api,
+        loaded.sheet,
+        options.value,
+        toSheetSource(loaded),
+      );
 
       result.value = imported;
 
@@ -322,9 +493,11 @@
 
       rememberOptions();
     } catch (error) {
-      importError.value = toErrorMessage(error, 'Импорт не удался');
+      const failure = isUpdateMode.value ? 'Обновление не удалось' : 'Импорт не удался';
 
-      props.api.notifications.error('Импорт не удался', importError.value);
+      importError.value = toErrorMessage(error, failure);
+
+      props.api.notifications.error(failure, importError.value);
     } finally {
       isImporting.value = false;
     }
@@ -382,6 +555,14 @@
       </div>
     </div>
 
+    <p
+      v-if="isAccountReady && !summary && outdatedCount > 0"
+      class="ci-alert ci-alert--warning"
+    >
+      Листы, изменившиеся на сайте после импорта: {{ outdatedCount }}. Выберите
+      лист, чтобы обновить его персонажа в мире.
+    </p>
+
     <!-- Листы с сайта -->
     <div
       v-else-if="isAccountReady && !summary"
@@ -427,6 +608,13 @@
 
           <span class="ci-sheet__meta">
             {{ loadingSheetId === entry.id ? 'Загружаем…' : describeSheet(entry) }}
+          </span>
+
+          <span
+            v-if="describeWorldState(entry)"
+            class="ci-sheet__world"
+          >
+            {{ describeWorldState(entry) }}
           </span>
         </button>
       </template>
@@ -504,9 +692,63 @@
       </div>
     </div>
 
+    <!-- Актёр с этого листа уже в мире -->
+    <div
+      v-if="summary && selectedLinkedActors.length > 0"
+      class="ci-form"
+    >
+      <p class="ci-sheets__group">
+        Этот лист уже импортирован
+      </p>
+
+      <label
+        v-for="actor in selectedLinkedActors"
+        :key="actor.id"
+        class="ci-check"
+      >
+        <input
+          type="radio"
+          name="ci-update-target"
+          :checked="updateTargetId === actor.id"
+          @change="selectUpdateTarget(actor.id)"
+        >
+        <span>{{ describeLinkedActor(actor) }}</span>
+      </label>
+
+      <label class="ci-check">
+        <input
+          type="radio"
+          name="ci-update-target"
+          :checked="updateTargetId === null"
+          @change="selectUpdateTarget(null)"
+        >
+        <span>Создать ещё одного актёра</span>
+      </label>
+    </div>
+
+    <!-- Настройки обновления -->
+    <div
+      v-if="summary && isUpdateMode"
+      class="ci-form"
+    >
+      <p class="ci-sheets__hint">
+        Черты, предметы, заклинания и эффекты с листа заменятся свежими, а
+        добавленное в VTTG останется. Имя, владельцы, видимость, заметки и вид
+        фишки не меняются; настройки переноса — те же, что при импорте.
+      </p>
+
+      <label class="ci-check">
+        <input
+          v-model="keepHitPoints"
+          type="checkbox"
+        >
+        <span>Оставить текущие хиты из VTTG</span>
+      </label>
+    </div>
+
     <!-- Настройки импорта -->
     <div
-      v-if="summary"
+      v-if="summary && !isUpdateMode"
       class="ci-form"
     >
       <label class="ci-field">
@@ -617,6 +859,26 @@
       </ul>
     </div>
 
+    <div
+      v-if="updateResult"
+      class="ci-alert ci-alert--success"
+    >
+      Персонаж «{{ updateResult.actorName }}» обновлён: черт — {{ updateResult.featureCount }},
+      предметов — {{ updateResult.itemCount }}, заклинаний — {{ updateResult.spellCount }}.
+
+      <ul
+        v-if="updateResult.warnings.length > 0"
+        class="ci-list"
+      >
+        <li
+          v-for="warning in updateResult.warnings"
+          :key="warning"
+        >
+          {{ warning }}
+        </li>
+      </ul>
+    </div>
+
     <div class="ci-actions">
       <button
         class="ci-button ci-button--primary"
@@ -624,7 +886,7 @@
         :disabled="!canImport"
         @click="startImport"
       >
-        {{ isImporting ? 'Импорт…' : 'Импортировать' }}
+        {{ submitLabel }}
       </button>
     </div>
   </div>
@@ -688,6 +950,11 @@
 
   .ci-sheet__name {
     font-weight: 600;
+  }
+
+  .ci-sheet__world {
+    font-size: 12px;
+    color: var(--ui-primary, #3b82f6);
   }
 
   .ci-sheet__meta {

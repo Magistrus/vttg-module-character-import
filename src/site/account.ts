@@ -49,6 +49,8 @@ const sheetSummarySchema = z.object({
   species: z.string().nullable(),
   classes: z.array(sheetClassSchema),
   avatarUrl: z.string().nullable(),
+  // Версия растёт с каждым сохранением: по ней видно, что актёр мира отстал.
+  version: z.number(),
   updatedAt: z.string().nullable(),
   // Свой лист, чужой с правом правки или присланный ссылкой «поделиться»:
   // игроки присылают мастеру листы, и он импортирует их в мир сам.
@@ -74,6 +76,8 @@ export const SITE_SHEET_ACCESS_LABELS: Readonly<Record<SiteSheetAccess, string |
 const siteSheetSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
+  version: z.number(),
+  updatedAt: z.string().nullable(),
   automation: z.boolean(),
   sheet: z.record(z.string(), z.unknown()),
   spells: z.array(z.unknown()),
@@ -88,6 +92,10 @@ export interface SiteSheet {
   sheet: CharacterSheet;
   /** Отдал ли сайт эффекты контента вне SRD (есть подписка) */
   automation: boolean;
+  /** Версия листа на сайте */
+  version: number;
+  /** Когда лист сохраняли на сайте */
+  updatedAt: string | null;
 }
 
 /**
@@ -161,11 +169,14 @@ export async function loadSiteSheet(
     throw new TypeError('Сайт отдал лист в незнакомом виде');
   }
 
-  const { sheet, spells, items, automation, id } = parsed.data;
+  const { sheet, spells, items, automation, id, version, updatedAt } =
+    parsed.data;
 
   return {
     id,
     automation,
+    version,
+    updatedAt,
     sheet: parseSheetData({ ...sheet, vttgSpells: spells, vttgItems: items }),
   };
 }

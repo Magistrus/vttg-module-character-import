@@ -34,6 +34,7 @@ const SUMMARY = {
     { name: 'Жрец', subclass: null, level: 1 },
   ],
   avatarUrl: null,
+  version: 4,
   updatedAt: '2026-12-01T10:00:00Z',
   access: 'owner' as const,
 };
@@ -118,6 +119,7 @@ describe('листы с сайта', () => {
 
     expect(account.getCharacterSheet).toHaveBeenCalledWith(SUMMARY.id);
     expect(loaded.automation).toBe(false);
+    expect(loaded.version).toBe(3);
     expect(loaded.sheet.name).toBe('Ариэль');
     expect(loaded.sheet.vttgSpells).toEqual([spell]);
     expect(loaded.sheet.vttgItems).toEqual([item]);
