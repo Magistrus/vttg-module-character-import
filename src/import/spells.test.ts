@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { collectWarnings } from '@/convert/actor';
 import { parseSheetText } from '@/sheet/parse';
+import { createHostApi } from '@/testing/apiStub';
 import { loadLocalSheet } from '@/testing/localSheet';
 
 import { importSpells, isSpellTransferSupported } from './spells';
@@ -44,16 +45,10 @@ function createApiStub(workshop: unknown[] = []): {
     type: input.type,
   }));
 
-  const api = {
-    scene: { isGM: () => true, getLoggedUserId: () => 'user-7' },
-    modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-    notifications: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
-    settings: { get: vi.fn(), set: vi.fn() },
-    extensions: { register: vi.fn(), unregister: vi.fn() },
-    system: { getActiveSystemId: () => 'dnd5e-2024' },
+  const api = createHostApi({
     compendium: { getEntries: vi.fn(async () => COMPENDIUM) },
     items: { list: vi.fn(async () => workshop), create },
-  } satisfies VttgModuleApi;
+  });
 
   return { api, create };
 }

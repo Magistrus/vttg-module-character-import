@@ -1,28 +1,29 @@
 /**
  * Связь актёра мира с листом персонажа на сайте.
  *
- * При импорте модуль кладёт на актёра пометку (корневое поле
- * `ttgCharacterSheet`): какой лист, какой его версии, с какими настройками и
- * какие записи актёра положил сам модуль. По ней мастер импорта видит, что лист
+ * При импорте модуль кладёт на актёра пометку — в данные модуля
+ * (`moduleData[moduleId].sheet`, раздел `api.moduleData`): какой лист, какой
+ * его версии, с какими настройками и какие записи актёра положил сам модуль. По ней мастер импорта видит, что лист
  * на сайте изменился, и обновляет актёра, а не создаёт второго.
  *
  * Обновление заменяет только записи модуля. Что добавили уже в VTTG —
  * найденный предмет, наложенное состояние, выученное в игре заклинание, —
  * остаётся: в пометке этих id нет.
  *
- * Ядро VTTG хранит актёра целиком (`JSON` в файле актёра) и пропускает
- * корневые поля как есть, поэтому отдельного места под данные модуля не нужно.
+ * Данные модуля ядро хранит рядом с актёром и не толкует: лист персонажа и
+ * другие записи актёра их не затирают, а новый актёр может прийти с ними сразу
+ * (`moduleData` в черновике `api.actors.create`).
  *
  * @module link/sheetLink
  */
 
 import type { ImportOptions } from '@/convert/actor';
-import type { VttgModuleApi } from '@/types/vttg';
+import type { VttgModuleApi, VttgModuleDataTarget } from '@/types/vttg';
 
 import { z } from 'zod';
 
-/** Корневое поле актёра с пометкой о листе */
-export const SHEET_LINK_FIELD = 'ttgCharacterSheet';
+/** Ключ пометки о листе в данных модуля на актёре */
+export const SHEET_LINK_KEY = 'sheet';
 
 /** Коллекции актёра, записи которых кладёт модуль */
 export const OWNED_COLLECTIONS = [
@@ -69,7 +70,7 @@ const sheetLinkSchema = z.object({
 export type SheetLink = z.infer<typeof sheetLinkSchema>;
 
 /** Актёр мира в том объёме, который нужен для обновления */
-const linkedActorSchema = z
+const worldActorSchema = z
   .object({
     id: z.string().min(1),
     name: z.string(),
@@ -81,12 +82,19 @@ const linkedActorSchema = z
     equipment: z.array(z.unknown()).optional(),
     spells: z.array(z.unknown()).optional(),
     activeEffects: z.array(z.unknown()).optional(),
-    [SHEET_LINK_FIELD]: sheetLinkSchema,
   })
   .passthrough();
 
-/** Актёр мира, импортированный с листа сайта */
-export type LinkedActor = z.infer<typeof linkedActorSchema>;
+/** Актёр мира в том объёме, который нужен для обновления */
+export type WorldActor = z.infer<typeof worldActorSchema>;
+
+/** Актёр мира, импортированный с листа сайта, и его пометка */
+export interface LinkedActor {
+  /** Актёр */
+  actor: WorldActor;
+  /** Пометка о листе */
+  link: SheetLink;
+}
 
 /** Запись коллекции с опознаваемым id */
 const entryWithIdSchema = z.object({ id: z.string().min(1) }).passthrough();
@@ -213,6 +221,47 @@ export function mergeOwnedCollection(
 }
 
 /**
+ * Цель данных модуля для актёра.
+ *
+ * @param actorId - id актёра
+ * @returns цель `api.moduleData`
+ */
+export function toActorTarget(actorId: string): VttgModuleDataTarget {
+  return { kind: 'actor', id: actorId };
+}
+
+/**
+ * Поле `moduleData` для черновика нового актёра: актёр приходит в мир сразу с
+ * пометкой, отдельной записи не нужно.
+ *
+ * @param moduleId - id модуля
+ * @param link - пометка о листе
+ * @returns поле черновика
+ */
+export function toModuleDataField(
+  moduleId: string,
+  link: SheetLink,
+): { moduleData: Record<string, Record<string, SheetLink>> } {
+  return { moduleData: { [moduleId]: { [SHEET_LINK_KEY]: link } } };
+}
+
+/**
+ * Записывает новую пометку на актёра.
+ *
+ * @param api - API модуля от хоста
+ * @param actorId - id актёра
+ * @param link - пометка о листе
+ * @throws Error если сервер отказал (нет прав, предел размера)
+ */
+export async function writeSheetLink(
+  api: VttgModuleApi,
+  actorId: string,
+  link: SheetLink,
+): Promise<void> {
+  await api.moduleData.set(toActorTarget(actorId), SHEET_LINK_KEY, link);
+}
+
+/**
  * Может ли текущий пользователь править актёра: мастер или владелец. Чужого
  * хост править не даст — и предлагать незачем.
  *
@@ -220,7 +269,7 @@ export function mergeOwnedCollection(
  * @param actor - актёр
  * @returns true — можно обновить
  */
-function canUpdate(api: VttgModuleApi, actor: LinkedActor): boolean {
+function canUpdate(api: VttgModuleApi, actor: WorldActor): boolean {
   if (api.scene.isGM()) {
     return true;
   }
@@ -241,19 +290,27 @@ export function findLinkedActors(api: VttgModuleApi): LinkedActor[] {
   const actors = api.scene.getAllActors?.() ?? [];
 
   return actors.flatMap((entry) => {
-    const parsed = linkedActorSchema.safeParse(entry);
+    const actor = worldActorSchema.safeParse(entry);
 
-    return parsed.success && canUpdate(api, parsed.data) ? [parsed.data] : [];
+    if (!actor.success || !canUpdate(api, actor.data)) {
+      return [];
+    }
+
+    const link = sheetLinkSchema.safeParse(
+      api.moduleData.get(toActorTarget(actor.data.id), SHEET_LINK_KEY),
+    );
+
+    return link.success ? [{ actor: actor.data, link: link.data }] : [];
   });
 }
 
 /**
  * Изменился ли лист на сайте после импорта в актёра.
  *
- * @param actor - актёр с пометкой
+ * @param linked - актёр с пометкой
  * @param version - текущая версия листа на сайте
  * @returns true — есть что обновить
  */
-export function isActorOutdated(actor: LinkedActor, version: number): boolean {
-  return actor[SHEET_LINK_FIELD].version < version;
+export function isActorOutdated(linked: LinkedActor, version: number): boolean {
+  return linked.link.version < version;
 }

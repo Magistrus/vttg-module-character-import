@@ -26,8 +26,8 @@ import {
   buildSheetLink,
   mergeOwnedCollection,
   OWNED_COLLECTIONS,
-  SHEET_LINK_FIELD,
   toAvatarSource,
+  writeSheetLink,
 } from '@/link/sheetLink';
 
 import { importAvatar } from './avatar';
@@ -92,42 +92,44 @@ function keepWorldHitPoints(
  * переносится заново.
  *
  * @param api - API модуля от хоста
- * @param actor - актёр в мире
+ * @param linked - актёр в мире с пометкой
  * @param sheet - свежий лист
  * @returns путь к картинке (`undefined` — оставить как есть) и предупреждение
  */
 async function resolveAvatar(
   api: VttgModuleApi,
-  actor: LinkedActor,
+  linked: LinkedActor,
   sheet: CharacterSheet,
 ): Promise<{ path: string | null | undefined; warning?: string }> {
   const source = toAvatarSource(sheet.avatarUrl);
 
-  if (source === actor[SHEET_LINK_FIELD].avatarSource) {
+  if (source === linked.link.avatarSource) {
     return { path: undefined };
   }
 
-  return importAvatar(api, sheet.avatarUrl, actor.name);
+  return importAvatar(api, sheet.avatarUrl, linked.actor.name);
 }
 
 /**
  * Обновляет актёра мира по свежему листу с сайта.
  *
- * Запись у хоста без подтверждения (`api.actors.update`): отказ сервера, если
- * он будет, придёт молча — права на правку проверены заранее
- * (`findLinkedActors` отдаёт только актёров мастера и владельца).
+ * Правка актёра у хоста без подтверждения (`api.actors.update`): отказ
+ * сервера, если он будет, придёт молча — права на правку проверены заранее
+ * (`findLinkedActors` отдаёт только актёров мастера и владельца). Новая пометка
+ * пишется следом через `api.moduleData` — эта запись подтверждается, и её
+ * отказ доходит до пользователя.
  *
  * @param api - API модуля от хоста
- * @param actor - актёр в мире с пометкой о листе
+ * @param linked - актёр в мире с пометкой о листе
  * @param sheet - свежий лист
  * @param source - лист на сайте (версия для новой пометки)
  * @param options - настройки обновления
  * @returns итог обновления
- * @throws Error если хост не умеет править актёров
+ * @throws Error если хост не умеет править актёров или не записал пометку
  */
 export async function runUpdate(
   api: VttgModuleApi,
-  actor: LinkedActor,
+  linked: LinkedActor,
   sheet: CharacterSheet,
   source: SheetSource,
   options: UpdateOptions,
@@ -138,9 +140,9 @@ export async function runUpdate(
     throw new Error(HOST_TOO_OLD_MESSAGE);
   }
 
-  const link = actor[SHEET_LINK_FIELD];
+  const { actor, link } = linked;
   const importOptions: ImportOptions = { ...link.options, name: actor.name };
-  const avatar = await resolveAvatar(api, actor, sheet);
+  const avatar = await resolveAvatar(api, linked, sheet);
   const spellImport = await importSpells(api, sheet);
   const keepsPicture = avatar.path === undefined;
 
@@ -176,8 +178,9 @@ export async function runUpdate(
       ? keepWorldHitPoints(draft.system, actor.system)
       : draft.system,
     ...collections,
-    [SHEET_LINK_FIELD]: buildSheetLink(source, importOptions, draft),
   });
+
+  await writeSheetLink(api, actor.id, buildSheetLink(source, importOptions, draft));
 
   return {
     actorName: actor.name,

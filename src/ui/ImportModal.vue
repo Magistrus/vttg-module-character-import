@@ -34,11 +34,8 @@
   } from '@/import/runImport';
   import { isSpellTransferSupported } from '@/import/spells';
   import { runUpdate } from '@/import/runUpdate';
-  import {
-    findLinkedActors,
-    isActorOutdated,
-    SHEET_LINK_FIELD,
-  } from '@/link/sheetLink';
+  import { findLinkedActors, isActorOutdated } from '@/link/sheetLink';
+  import { readImportDefaults, saveImportDefaults } from '@/settings/importDefaults';
   import { summarizeSheet } from '@/sheet/parse';
   import {
     ACCOUNT_LOGIN_HINTS,
@@ -54,15 +51,7 @@
   const props = defineProps<{
     /** API модуля, выданное хостом */
     api: VttgModuleApi;
-    /** ID модуля (подставляет хост) */
-    moduleId?: string;
   }>();
-
-  /** ID модуля по умолчанию — если хост не передал его пропсом */
-  const FALLBACK_MODULE_ID = 'character-import';
-
-  /** Ключ, под которым в БД мира лежат последние настройки импорта */
-  const SETTINGS_KEY = 'import-defaults';
 
   /** Событие хоста: вход в аккаунт TTG Club изменился */
   const ACCOUNT_CHANGED_HOOK = 'account:changed';
@@ -79,7 +68,9 @@
   const linkedActors = ref<LinkedActor[]>([]);
   /** Актёр, которого обновить; null — создать нового */
   const updateTargetId = ref<string | null>(null);
-  const keepHitPoints = ref(true);
+  /** Личные умолчания участника — последний его выбор */
+  const storedDefaults = readImportDefaults(props.api);
+  const keepHitPoints = ref(storedDefaults.keepHitPoints);
   const updateResult = ref<UpdateResult | null>(null);
   const summary = ref<SheetSummary | null>(null);
   const loadError = ref<string | null>(null);
@@ -89,19 +80,16 @@
 
   const options = ref<ImportOptions>({
     name: '',
-    importFeatures: true,
-    importInventory: true,
-    importPersonality: true,
-    importNotes: true,
-    assignOwner: true,
-    isPublic: false,
+    importFeatures: storedDefaults.importFeatures,
+    importInventory: storedDefaults.importInventory,
+    importPersonality: storedDefaults.importPersonality,
+    importNotes: storedDefaults.importNotes,
+    assignOwner: storedDefaults.assignOwner,
+    isPublic: storedDefaults.isPublic,
   });
 
   /** ID подписки на смену входа — чтобы отписаться при закрытии окна */
   let accountHookId: number | null = null;
-
-  /** ID модуля для обращений к настройкам */
-  const moduleId = computed(() => props.moduleId ?? FALLBACK_MODULE_ID);
 
   /** Совпадает ли система мира с той, под которую собран лист */
   const isSystemMatching = computed(
@@ -136,17 +124,15 @@
    * @returns актёры с пометкой об этом листе
    */
   function linkedActorsOf(sheetId: string): LinkedActor[] {
-    return linkedActors.value.filter(
-      (actor) => actor[SHEET_LINK_FIELD].sheetId === sheetId,
-    );
+    return linkedActors.value.filter((linked) => linked.link.sheetId === sheetId);
   }
 
   /** Сколько актёров мира отстали от своих листов на сайте */
   const outdatedCount = computed(
     () =>
       siteSheets.value.filter((entry) =>
-        linkedActorsOf(entry.id).some((actor) =>
-          isActorOutdated(actor, entry.version),
+        linkedActorsOf(entry.id).some((linked) =>
+          isActorOutdated(linked, entry.version),
         ),
       ).length,
   );
@@ -232,8 +218,8 @@
       return '';
     }
 
-    const names = actors.map((actor) => actor.name).join(', ');
-    const isOutdated = actors.some((actor) => isActorOutdated(actor, entry.version));
+    const names = actors.map((linked) => linked.actor.name).join(', ');
+    const isOutdated = actors.some((linked) => isActorOutdated(linked, entry.version));
 
     return isOutdated
       ? `В мире: ${names} — лист обновился на сайте`
@@ -246,12 +232,12 @@
    * @param actor - актёр мира
    * @returns имя и отметка, отстал ли он
    */
-  function describeLinkedActor(actor: LinkedActor): string {
+  function describeLinkedActor(linked: LinkedActor): string {
     const version = siteSheet.value?.version ?? 0;
 
-    return isActorOutdated(actor, version)
-      ? `Обновить «${actor.name}» — лист изменился на сайте`
-      : `Обновить «${actor.name}» — изменений на сайте нет`;
+    return isActorOutdated(linked, version)
+      ? `Обновить «${linked.actor.name}» — лист изменился на сайте`
+      : `Обновить «${linked.actor.name}» — изменений на сайте нет`;
   }
 
   /** Перечитывает актёров мира с пометками о листах. */
@@ -334,8 +320,8 @@
       // Уже импортированный лист по умолчанию обновляет актёра, и в первую
       // очередь того, кто отстал.
       updateTargetId.value =
-        (linked.find((actor) => isActorOutdated(actor, loaded.version)) ?? linked[0])
-          ?.id ?? null;
+        (linked.find((entry) => isActorOutdated(entry, loaded.version)) ?? linked[0])
+          ?.actor.id ?? null;
       sheet.value = loaded.sheet;
       summary.value = summarizeSheet(loaded.sheet);
       options.value.name = loaded.sheet.name;
@@ -375,18 +361,6 @@
         void refreshAccount();
       }) ?? null;
 
-    try {
-      const stored = await props.api.settings.get(moduleId.value, SETTINGS_KEY);
-
-      if (stored && typeof stored === 'object') {
-        options.value = { ...options.value, ...stored };
-        // Имя не переносим между импортами: оно всегда своё у персонажа.
-        options.value.name = '';
-      }
-    } catch {
-      // Настроек ещё нет или их не отдали — работаем со значениями по умолчанию.
-    }
-
     await refreshAccount();
   });
 
@@ -397,24 +371,13 @@
   });
 
   /**
-   * Запоминает настройки импорта на будущее.
-   *
-   * Настройки модуля общие на мир, и записывает их сервер только от мастера.
-   * Импортировать же может и игрок (право мира «Создание персонажей»), поэтому
-   * у игрока запись пропускается: иначе каждый его импорт оставлял бы
-   * необработанный отказ «Недостаточно прав». Сбой записи у мастера тоже не
-   * повод портить сообщение об успешном импорте — настройки лишь удобство.
+   * Запоминает выбор участника на будущее. Умолчания личные, поэтому их
+   * сохраняет и игрок; имя не запоминается — оно своё у каждого персонажа.
    */
   function rememberOptions(): void {
-    if (!props.api.scene.isGM()) {
-      return;
-    }
+    const { name: _name, ...defaults } = options.value;
 
-    props.api.settings
-      .set(moduleId.value, SETTINGS_KEY, { ...options.value, name: '' })
-      .catch(() => {
-        // Не сохранилось — в следующий раз мастер увидит значения по умолчанию.
-      });
+    void saveImportDefaults(props.api, { ...defaults, keepHitPoints: keepHitPoints.value });
   }
 
   /**
@@ -444,6 +407,7 @@
     });
 
     updateResult.value = updated;
+    rememberOptions();
 
     props.api.notifications.success(
       'Персонаж обновлён',
@@ -466,7 +430,7 @@
 
     try {
       const target = selectedLinkedActors.value.find(
-        (actor) => actor.id === updateTargetId.value,
+        (linked) => linked.actor.id === updateTargetId.value,
       );
 
       if (target) {
@@ -702,17 +666,17 @@
       </p>
 
       <label
-        v-for="actor in selectedLinkedActors"
-        :key="actor.id"
+        v-for="linked in selectedLinkedActors"
+        :key="linked.actor.id"
         class="ci-check"
       >
         <input
           type="radio"
           name="ci-update-target"
-          :checked="updateTargetId === actor.id"
-          @change="selectUpdateTarget(actor.id)"
+          :checked="updateTargetId === linked.actor.id"
+          @change="selectUpdateTarget(linked.actor.id)"
         >
-        <span>{{ describeLinkedActor(actor) }}</span>
+        <span>{{ describeLinkedActor(linked) }}</span>
       </label>
 
       <label class="ci-check">

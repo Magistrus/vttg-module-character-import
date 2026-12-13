@@ -14,7 +14,7 @@ import type { SheetSource } from '@/link/sheetLink';
 import type { VttgModuleApi } from '@/types/vttg';
 
 import { buildActorDraft } from '@/convert/actor';
-import { buildSheetLink, SHEET_LINK_FIELD } from '@/link/sheetLink';
+import { buildSheetLink, toModuleDataField } from '@/link/sheetLink';
 
 import { importAvatar } from './avatar';
 import { importSpells } from './spells';
@@ -95,7 +95,10 @@ export async function runImport(
   });
 
   const link = buildSheetLink(source, options, actor);
-  const created = await actors.create({ ...actor, [SHEET_LINK_FIELD]: link });
+  const created = await actors.create({
+    ...actor,
+    ...toModuleDataField(api.moduleId, link),
+  });
 
   return {
     actorId: created.id,

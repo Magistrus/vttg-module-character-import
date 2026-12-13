@@ -4,6 +4,10 @@
  * Регистрирует кнопку в тулбаре сцены и окно мастера импорта. Вся работа —
  * в мастере: сам модуль только подключает UI и хранит ссылку на API хоста.
  *
+ * Модуль работает на API версии 2 (`"apiVersion": 2` в module.json): id
+ * модуля хост подставляет в вызовы сам, а кнопку и окна снимает при выгрузке
+ * модуля тоже сам.
+ *
  * @module main
  */
 
@@ -31,10 +35,9 @@ VTTModules.register(MODULE_ID, (api: VttgModuleApi) => {
     }
 
     openedModalId = api.modals.open({
-      moduleId: MODULE_ID,
       title: 'Импорт персонажа',
       component: markRaw(ImportModal),
-      props: { api, moduleId: MODULE_ID },
+      props: { api },
     });
   }
 
@@ -51,7 +54,6 @@ VTTModules.register(MODULE_ID, (api: VttgModuleApi) => {
   });
 
   api.extensions.register({
-    moduleId: MODULE_ID,
     slotName: 'toolbar:buttons',
     component: markRaw(toolbarEntry),
     order: TOOLBAR_ORDER,

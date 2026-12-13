@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { hasLocalSheet, localSheet as fixture } from '@/testing/localSheet';
 import { parseSheetText } from '@/sheet/parse';
+import { createHostApi } from '@/testing/apiStub';
 
 import { runImport } from './runImport';
 
@@ -43,20 +44,7 @@ function createApiStub(): {
     name: input.name,
   }));
 
-  const api = {
-    actors: { create, update: vi.fn() },
-    scene: { isGM: () => true, getLoggedUserId: () => 'user-7' },
-    modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-    notifications: {
-      info: vi.fn(),
-      warning: vi.fn(),
-      error: vi.fn(),
-      success: vi.fn(),
-    },
-    settings: { get: vi.fn(), set: vi.fn() },
-    extensions: { register: vi.fn(), unregister: vi.fn() },
-    system: { getActiveSystemId: () => 'dnd5e-2024' },
-  } satisfies VttgModuleApi;
+  const api = createHostApi({ actors: { create, update: vi.fn() } });
 
 
   return { api, create };
@@ -75,11 +63,11 @@ describe('runImport', () => {
     expect(input.name).toBe('Гоги Импортированный');
     expect(input.ownerIds).toEqual(['user-7']);
     expect(input.isPublic).toBe(true);
-    expect(input.ttgCharacterSheet).toMatchObject({
+    expect(input.moduleData).toMatchObject({ 'character-import': { sheet: {
       sheetId: 'sheet-1',
       version: 5,
       options: { importFeatures: true, isPublic: true },
-    });
+    } } });
 
     expect(result).toEqual({
       actorId: 'actor-42',

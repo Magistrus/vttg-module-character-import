@@ -4,8 +4,9 @@ import type { VttgModuleApi } from '@/types/vttg';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildActorDraft } from '@/convert/actor';
-import { buildSheetLink, SHEET_LINK_FIELD } from '@/link/sheetLink';
+import { buildSheetLink } from '@/link/sheetLink';
 import { parseSheetText } from '@/sheet/parse';
+import { createHostApi } from '@/testing/apiStub';
 
 import { runUpdate } from './runUpdate';
 
@@ -69,15 +70,17 @@ function worldActor(): LinkedActor {
   );
 
   return {
-    ...actor,
-    id: 'actor-1',
-    name: 'Ариэль из мира',
-    ownerIds: ['user-7'],
-    token: { ...actor.token, scale: 2 },
-    system: { ...actor.system, hitPoints: { current: 7, max: 20, temp: 3 } },
-    equipment: [...actor.equipment, { id: 'loot-ring', name: 'Кольцо' }],
-    notes: 'Заметки мастера',
-    [SHEET_LINK_FIELD]: link,
+    actor: {
+      ...actor,
+      id: 'actor-1',
+      name: 'Ариэль из мира',
+      ownerIds: ['user-7'],
+      token: { ...actor.token, scale: 2 },
+      system: { ...actor.system, hitPoints: { current: 7, max: 20, temp: 3 } },
+      equipment: [...actor.equipment, { id: 'loot-ring', name: 'Кольцо' }],
+      notes: 'Заметки мастера',
+    },
+    link,
   };
 }
 
@@ -86,20 +89,21 @@ function worldActor(): LinkedActor {
  *
  * @returns заглушка и шпион на правке
  */
-function createApiStub(): { api: VttgModuleApi; update: ReturnType<typeof vi.fn> } {
+function createApiStub(): {
+  api: VttgModuleApi;
+  update: ReturnType<typeof vi.fn>;
+  setData: ReturnType<typeof vi.fn>;
+} {
   const update = vi.fn();
+  const setData = vi.fn(async () => true);
 
   return {
     update,
-    api: {
+    setData,
+    api: createHostApi({
       actors: { create: vi.fn(), update },
-      scene: { isGM: () => true, getLoggedUserId: () => 'user-7' },
-      modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-      notifications: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
-      settings: { get: vi.fn(), set: vi.fn() },
-      extensions: { register: vi.fn(), unregister: vi.fn() },
-      system: { getActiveSystemId: () => 'dnd5e-2024' },
-    },
+      moduleData: { get: vi.fn(), set: setData },
+    }),
   };
 }
 
@@ -113,7 +117,7 @@ const SOURCE = {
 
 describe('обновление актёра с листа', () => {
   it('заменяет своё, оставляет добавленное в VTTG и настройки мира', async () => {
-    const { api, update } = createApiStub();
+    const { api, update, setData } = createApiStub();
 
     const result = await runUpdate(api, worldActor(), NEW_SHEET, SOURCE, {
       keepHitPoints: true,
@@ -135,7 +139,12 @@ describe('обновление актёра с листа', () => {
       expect.objectContaining({ name: 'Фонарь' }),
       { id: 'loot-ring', name: 'Кольцо' },
     ]);
-    expect(patch[SHEET_LINK_FIELD]).toMatchObject({ version: 4 });
+    expect(patch).not.toHaveProperty('moduleData');
+    expect(setData).toHaveBeenCalledWith(
+      { kind: 'actor', id: 'actor-1' },
+      'sheet',
+      expect.objectContaining({ sheetId: 'sheet-1', version: 4 }),
+    );
     expect(result).toMatchObject({ actorName: 'Ариэль из мира', itemCount: 2 });
   });
 
@@ -147,6 +156,16 @@ describe('обновление актёра с листа', () => {
     const [, patch] = update.mock.calls[0] as [string, Record<string, unknown>];
 
     expect(patch.system).toMatchObject({ hitPoints: { current: 30, max: 30, temp: 0 } });
+  });
+
+  it('не скрывает отказ записи пометки', async () => {
+    const { api, setData } = createApiStub();
+
+    setData.mockRejectedValueOnce(new Error('Недостаточно прав'));
+
+    await expect(
+      runUpdate(api, worldActor(), NEW_SHEET, SOURCE, { keepHitPoints: true }),
+    ).rejects.toThrowError(/Недостаточно прав/);
   });
 
   it('объясняет, что приложение старое', async () => {

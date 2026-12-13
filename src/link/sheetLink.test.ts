@@ -1,14 +1,17 @@
-import type { VttgModuleApi } from '@/types/vttg';
+import type { VttgModuleApi, VttgModuleDataTarget } from '@/types/vttg';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+
+import { createHostApi } from '@/testing/apiStub';
 
 import {
   buildSheetLink,
   findLinkedActors,
   isActorOutdated,
   mergeOwnedCollection,
-  SHEET_LINK_FIELD,
+  SHEET_LINK_KEY,
   toAvatarSource,
+  toModuleDataField,
 } from './sheetLink';
 
 /** Настройки импорта «перенести всё» */
@@ -35,25 +38,30 @@ const LINK = buildSheetLink(
 );
 
 /**
- * Заглушка API с актёрами мира.
+ * Заглушка API с актёрами мира и данными модуля на них.
  *
  * @param actors - актёры мира
+ * @param links - пометки по id актёра
  * @param isGM - мастер ли пользователь
  * @returns заглушка
  */
-function apiWithActors(actors: unknown[], isGM: boolean): VttgModuleApi {
-  return {
+function apiWithActors(
+  actors: unknown[],
+  links: Record<string, unknown>,
+  isGM: boolean,
+): VttgModuleApi {
+  return createHostApi({
     scene: {
       isGM: () => isGM,
       getLoggedUserId: () => 'user-7',
       getAllActors: () => actors,
     },
-    modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-    notifications: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
-    settings: { get: vi.fn(), set: vi.fn() },
-    extensions: { register: vi.fn(), unregister: vi.fn() },
-    system: { getActiveSystemId: () => 'dnd5e-2024' },
-  };
+    moduleData: {
+      get: (target: VttgModuleDataTarget, key: string) =>
+        key === SHEET_LINK_KEY ? links[target.id] : undefined,
+      set: async () => true,
+    },
+  });
 }
 
 describe('связь актёра с листом', () => {
@@ -98,23 +106,34 @@ describe('связь актёра с листом', () => {
   });
 
   it('находит актёров с пометкой, которых пользователь может править', () => {
-    const actor = { id: 'a1', name: 'Ариэль', system: {}, [SHEET_LINK_FIELD]: LINK };
+    const actor = { id: 'a1', name: 'Ариэль', system: {} };
     const own = { ...actor, id: 'a2', ownerIds: ['user-7'] };
-    const plain = { id: 'a3', name: 'Без пометки', system: {} };
-    const broken = { ...actor, id: 'a4', [SHEET_LINK_FIELD]: { sheetId: 1 } };
+    const plain = { ...actor, id: 'a3' };
+    const broken = { ...actor, id: 'a4' };
+    const links = { a1: LINK, a2: LINK, a4: { sheetId: 1 } };
 
-    expect(findLinkedActors(apiWithActors([actor, own, plain, broken], true)).map(
-      (entry) => entry.id,
-    )).toEqual(['a1', 'a2']);
-    expect(findLinkedActors(apiWithActors([actor, own], false)).map(
-      (entry) => entry.id,
-    )).toEqual(['a2']);
+    expect(
+      findLinkedActors(apiWithActors([actor, own, plain, broken], links, true)).map(
+        (linked) => linked.actor.id,
+      ),
+    ).toEqual(['a1', 'a2']);
+    expect(
+      findLinkedActors(apiWithActors([actor, own], links, false)).map(
+        (linked) => linked.actor.id,
+      ),
+    ).toEqual(['a2']);
+  });
+
+  it('новый актёр приходит в мир сразу с пометкой', () => {
+    expect(toModuleDataField('character-import', LINK)).toEqual({
+      moduleData: { 'character-import': { sheet: LINK } },
+    });
   });
 
   it('актёр отстал, если версия листа на сайте выше', () => {
-    const actor = { id: 'a1', name: 'Ариэль', system: {}, [SHEET_LINK_FIELD]: LINK };
+    const linked = { actor: { id: 'a1', name: 'Ариэль', system: {} }, link: LINK };
 
-    expect(isActorOutdated(actor, 4)).toBe(true);
-    expect(isActorOutdated(actor, 3)).toBe(false);
+    expect(isActorOutdated(linked, 4)).toBe(true);
+    expect(isActorOutdated(linked, 3)).toBe(false);
   });
 });

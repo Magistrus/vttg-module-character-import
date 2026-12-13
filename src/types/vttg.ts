@@ -2,8 +2,10 @@
  * Типы хостового API VTTG, которыми пользуется модуль.
  *
  * Хост (репозиторий `vttg`) не публикует пакет с типами для авторов модулей,
- * поэтому здесь описана ровно та часть `ClientModuleAPI`, которую модуль
- * действительно вызывает. Источник правды — `docs/MODULES.md` хоста; при
+ * поэтому здесь описана ровно та часть API модуля **версии 2**
+ * (`"apiVersion": 2` в module.json, `BoundClientModuleAPI` хоста), которую
+ * модуль действительно вызывает: id модуля в вызовы не передаётся, хост
+ * подставляет его сам. Источник правды — `docs/site/modules/` хоста; при
  * расхождении верить документации хоста, а не этому файлу.
  *
  * @module types/vttg
@@ -152,8 +154,22 @@ export interface VttgAccountApi {
   requestLogin: () => void;
 }
 
-/** Часть `ClientModuleAPI`, которой пользуется модуль. */
+/** Значение настройки, объявленной в module.json */
+export type VttgSettingValue = boolean | number | string;
+
+/** К чему привязаны данные модуля (`api.moduleData`) */
+export interface VttgModuleDataTarget {
+  /** Вид объекта */
+  kind: 'actor';
+  /** ID актёра */
+  id: string;
+}
+
+/** Часть API модуля версии 2, которой пользуется модуль. */
 export interface VttgModuleApi {
+  /** ID модуля, которому выдан API */
+  readonly moduleId: string;
+
   /**
    * Актёры: запись.
    *
@@ -230,15 +246,14 @@ export interface VttgModuleApi {
   modals: {
     /** Открывает окно; возвращает его ID */
     open: (options: {
-      moduleId: string;
       component: Component;
       title?: string;
       props?: Record<string, unknown>;
     }) => string;
-    /** Закрывает окно по ID */
+    /** Закрывает своё окно по ID */
     close: (modalId: string) => void;
     /** Закрывает все окна модуля */
-    closeAll: (moduleId: string) => void;
+    closeAll: () => void;
   };
 
   /** Тост-уведомления */
@@ -253,26 +268,43 @@ export interface VttgModuleApi {
     success: (title: string, description?: string) => void;
   };
 
-  /** Персистентные настройки модуля (хранятся в БД мира) */
+  /**
+   * Настройки, объявленные в module.json (поле `settings`). Значения хост
+   * загружает до запуска модуля — `get` отвечает сразу.
+   */
   settings: {
-    /** Читает значение настройки */
-    get: (moduleId: string, key: string) => Promise<unknown>;
-    /** Сохраняет значение настройки */
-    set: (moduleId: string, key: string, value: unknown) => Promise<void>;
+    /** Значение; ключ не объявлен или скрыт от участника — `undefined` */
+    get: (key: string) => VttgSettingValue | undefined;
+    /** Меняет значение (личную настройку — сам участник); 🔒 `settings` */
+    set: (key: string, value: VttgSettingValue) => Promise<void>;
+  };
+
+  /**
+   * Данные модуля на актёре: ядро хранит их рядом с объектом, запись листа их
+   * не затирает. Писать вправе мастер и тот, кто управляет актёром.
+   */
+  moduleData: {
+    /** Копия значения; нет ключа или объекта — `undefined` */
+    get: (target: VttgModuleDataTarget, key: string) => unknown;
+    /** Записывает значение; `false` — оно уже было таким */
+    set: (
+      target: VttgModuleDataTarget,
+      key: string,
+      value: unknown,
+    ) => Promise<boolean>;
   };
 
   /** UI-расширения (слоты хоста) */
   extensions: {
     /** Регистрирует компонент в слоте */
     register: (registration: {
-      moduleId: string;
       slotName: string;
       component: Component;
       order?: number;
       label?: string;
     }) => void;
     /** Снимает регистрацию компонента */
-    unregister: (moduleId: string, slotName: string) => void;
+    unregister: (slotName: string) => void;
   };
 
   /** Активная игровая система мира */
