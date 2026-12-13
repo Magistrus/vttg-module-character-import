@@ -29,6 +29,12 @@ const EXTENSION_BY_MIME: Record<string, string> = {
   'image/svg+xml': 'svg',
 };
 
+/** Полная ссылка, которую можно скачать с любого адреса */
+const ABSOLUTE_URL_REGEX = /^https?:\/\//i;
+
+/** Начало MIME-типа картинки */
+const IMAGE_MIME_PREFIX = 'image/';
+
 /** Тип картинки в начале `data:`-ссылки */
 const DATA_URL_MIME_REGEX = /^data:([^;,]+)/i;
 
@@ -40,6 +46,19 @@ const DATA_URL_MIME_REGEX = /^data:([^;,]+)/i;
  */
 export function isDataUrl(source: string): boolean {
   return source.startsWith('data:');
+}
+
+/**
+ * Проверяет, можно ли скачать картинку по ссылке с листа.
+ *
+ * Неполный путь (`/s3/...`) браузер дополнил бы адресом VTTG, а не сайта, и
+ * вместо картинки пришла бы страница приложения — такой путь не качаем.
+ *
+ * @param source - значение `avatarUrl` с листа
+ * @returns true для полной http(s)-ссылки и встроенной картинки
+ */
+export function isFetchableSource(source: string): boolean {
+  return isDataUrl(source) || ABSOLUTE_URL_REGEX.test(source);
 }
 
 /**
@@ -112,6 +131,14 @@ export async function importAvatar(
     return { path: null };
   }
 
+  if (!isFetchableSource(source)) {
+    return {
+      path: null,
+      warning: 'Картинка не перенесена: сайт отдал неполную ссылку на неё, '
+        + 'открыть её не с чего.',
+    };
+  }
+
   const assets = api.assets;
   const fallbackPath = isDataUrl(source) ? null : source;
 
@@ -135,6 +162,12 @@ export async function importAvatar(
     }
 
     const blob = await response.blob();
+
+    // Страница вместо картинки (ошибка, вход, заглушка CDN) пришла бы с кодом
+    // 200 и легла бы в мир под именем картинки.
+    if (!blob.type.toLowerCase().startsWith(IMAGE_MIME_PREFIX)) {
+      throw new Error(`сайт вернул не картинку (${blob.type || 'тип не указан'})`);
+    }
 
     const uploaded = await assets.upload(
       AVATAR_FOLDER,

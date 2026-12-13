@@ -23,7 +23,7 @@ import type { SpellImportResult } from '@/import/spells';
 import type { ActorSpell } from '@/spells/actorSpell';
 import type { VttgActorCreateInput } from '@/types/vttg';
 
-import { isDataUrl } from '@/import/avatar';
+import { isDataUrl, isFetchableSource } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
 import { richTextToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
@@ -586,9 +586,14 @@ export function buildActorDraft(
   const { ownerId = null, avatar, spellImport } = context;
   const description = buildActorDescription(sheet, options);
   // Без итога переноса встроенную картинку в актёра не кладём: строка в сотни
-  // килобайт раздула бы документ (см. `import/avatar`).
+  // килобайт раздула бы документ; неполный путь не открыть с адреса VTTG
+  // (см. `import/avatar`).
   const sheetPicture =
-    sheet.avatarUrl && !isDataUrl(sheet.avatarUrl) ? sheet.avatarUrl : null;
+    sheet.avatarUrl
+    && !isDataUrl(sheet.avatarUrl)
+    && isFetchableSource(sheet.avatarUrl)
+      ? sheet.avatarUrl
+      : null;
   const picture = avatar === undefined ? sheetPicture : avatar;
 
   const actor: CharacterActorInput = {
