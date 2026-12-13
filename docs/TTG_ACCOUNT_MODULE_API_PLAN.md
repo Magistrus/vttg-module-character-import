@@ -169,6 +169,14 @@ account.requestLogin(): void                             // см. ниже
   правом «читать листы персонажа» (как разрешение OAuth), с коротким сроком и согласием на странице
   входа. Сервер мира хранит его в памяти, так же как `rememberTtgAccessToken`.
 
+## 6b. Статус в VTTG
+
+Секция сделана в VTTG 1.0.48 (`packages/client/src/core/api/accountService.ts`, маршруты
+`packages/server/src/routes/ttgSiteRoutes.ts`) и совпадает с контрактом выше: те же методы и
+состояния, хук `account:changed`, маршруты ходят на `/api/v2/vttg/character-sheets` и `/{id}`.
+Модуль требует 1.0.48 (`compatibility.minimum`). API модуля v2 (`apiVersion: 2`) модуль пока не
+использует — прежний API работает как раньше.
+
 ## 6a. Обновление актёра с листа (модуль, сделано)
 
 Модуль кладёт на актёра корневое поле `ttgCharacterSheet` (id и версия листа, настройки импорта,
