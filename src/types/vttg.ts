@@ -2,8 +2,10 @@
  * Типы хостового API VTTG, которыми пользуется модуль.
  *
  * Хост (репозиторий `vttg`) не публикует пакет с типами для авторов модулей,
- * поэтому здесь описана ровно та часть `ClientModuleAPI`, которую модуль
- * действительно вызывает. Источник правды — `docs/MODULES.md` хоста; при
+ * поэтому здесь описана ровно та часть API модуля **версии 2**
+ * (`"apiVersion": 2` в module.json, `BoundClientModuleAPI` хоста), которую
+ * модуль действительно вызывает: id модуля в вызовы не передаётся, хост
+ * подставляет его сам. Источник правды — `docs/site/modules/` хоста; при
  * расхождении верить документации хоста, а не этому файлу.
  *
  * @module types/vttg
@@ -111,8 +113,63 @@ export interface VttgItemsApi {
   create: (input: VttgItemCreateInput) => Promise<VttgCreatedItem>;
 }
 
-/** Часть `ClientModuleAPI`, которой пользуется модуль. */
+/**
+ * Состояние входа в аккаунт TTG Club у того, кто открыл мир:
+ * - `ready` — вошёл в мир через аккаунт, и у сервера мира есть его свежий токен;
+ * - `no-account` — вошёл в мир паролем мира, без аккаунта;
+ * - `no-token` — аккаунт известен, но панель VTTG давно не обновляла вход;
+ * - `via-site` — вошёл через сайт: токена аккаунта у сервера мира нет;
+ * - `disabled` — вход через аккаунт на этой установке выключен.
+ */
+export type VttgAccountState =
+  | 'ready'
+  | 'no-account'
+  | 'no-token'
+  | 'via-site'
+  | 'disabled';
+
+/** Статус входа в аккаунт TTG Club */
+export interface VttgAccountStatus {
+  /** Состояние входа */
+  state: VttgAccountState;
+  /** Имя аккаунта; null — аккаунт не известен */
+  account: string | null;
+}
+
+/**
+ * Аккаунт TTG Club того, кто открыл мир; 🔒 `ttg-account`.
+ *
+ * Токен аккаунта модулю не отдаётся: запросы к сайту делает сервер мира от
+ * имени владельца сессии и только по белому списку путей хоста. Тела ответов
+ * приходят как есть — модуль разбирает их своей схемой.
+ */
+export interface VttgAccountApi {
+  /** Вошёл ли пользователь в аккаунт и можно ли ходить на сайт */
+  getStatus: () => Promise<VttgAccountStatus>;
+  /** Свои листы персонажа (`GET /api/v2/vttg/character-sheets`) */
+  listCharacterSheets: () => Promise<unknown>;
+  /** Лист для импорта (`GET /api/v2/vttg/character-sheets/{id}`) */
+  getCharacterSheet: (sheetId: string) => Promise<unknown>;
+  /** Подсказывает пользователю, как войти, — по текущему состоянию входа */
+  requestLogin: () => void;
+}
+
+/** Значение настройки, объявленной в module.json */
+export type VttgSettingValue = boolean | number | string;
+
+/** К чему привязаны данные модуля (`api.moduleData`) */
+export interface VttgModuleDataTarget {
+  /** Вид объекта */
+  kind: 'actor';
+  /** ID актёра */
+  id: string;
+}
+
+/** Часть API модуля версии 2, которой пользуется модуль. */
 export interface VttgModuleApi {
+  /** ID модуля, которому выдан API */
+  readonly moduleId: string;
+
   /**
    * Актёры: запись.
    *
@@ -122,6 +179,24 @@ export interface VttgModuleApi {
    * секции сам и объясняет пользователю, что делать.
    */
   actors?: VttgActorsApi;
+
+  /**
+   * Аккаунт TTG Club. Необязательна по той же причине, что и `actors`: без неё
+   * лист с сайта взять нечем, и мастер импорта объясняет, какое нужно
+   * приложение.
+   */
+  account?: VttgAccountApi;
+
+  /**
+   * Хуки хоста. Модулю нужен только `account:changed` — перерисовать мастер
+   * после входа в аккаунт.
+   */
+  hooks?: {
+    /** Подписка на событие; возвращает id подписки */
+    on: (event: string, handler: (...args: unknown[]) => void) => number;
+    /** Отписка */
+    off: (hookId: number) => void;
+  };
 
   /**
    * Компендиум: чтение. Необязательна по той же причине, что и `actors`: в
@@ -159,21 +234,26 @@ export interface VttgModuleApi {
     isGM: () => boolean;
     /** ID текущего пользователя (null — не авторизован) */
     getLoggedUserId: () => string | null;
+    /**
+     * Все актёры мира, даже не на сцене; форма — по системе мира, поэтому
+     * модуль проверяет её сам. Необязательна: в старом приложении её может не
+     * быть, тогда обновлять актёров с листа нечем.
+     */
+    getAllActors?: () => ReadonlyArray<unknown>;
   };
 
   /** Модальные окна модуля */
   modals: {
     /** Открывает окно; возвращает его ID */
     open: (options: {
-      moduleId: string;
       component: Component;
       title?: string;
       props?: Record<string, unknown>;
     }) => string;
-    /** Закрывает окно по ID */
+    /** Закрывает своё окно по ID */
     close: (modalId: string) => void;
     /** Закрывает все окна модуля */
-    closeAll: (moduleId: string) => void;
+    closeAll: () => void;
   };
 
   /** Тост-уведомления */
@@ -188,26 +268,43 @@ export interface VttgModuleApi {
     success: (title: string, description?: string) => void;
   };
 
-  /** Персистентные настройки модуля (хранятся в БД мира) */
+  /**
+   * Настройки, объявленные в module.json (поле `settings`). Значения хост
+   * загружает до запуска модуля — `get` отвечает сразу.
+   */
   settings: {
-    /** Читает значение настройки */
-    get: (moduleId: string, key: string) => Promise<unknown>;
-    /** Сохраняет значение настройки */
-    set: (moduleId: string, key: string, value: unknown) => Promise<void>;
+    /** Значение; ключ не объявлен или скрыт от участника — `undefined` */
+    get: (key: string) => VttgSettingValue | undefined;
+    /** Меняет значение (личную настройку — сам участник); 🔒 `settings` */
+    set: (key: string, value: VttgSettingValue) => Promise<void>;
+  };
+
+  /**
+   * Данные модуля на актёре: ядро хранит их рядом с объектом, запись листа их
+   * не затирает. Писать вправе мастер и тот, кто управляет актёром.
+   */
+  moduleData: {
+    /** Копия значения; нет ключа или объекта — `undefined` */
+    get: (target: VttgModuleDataTarget, key: string) => unknown;
+    /** Записывает значение; `false` — оно уже было таким */
+    set: (
+      target: VttgModuleDataTarget,
+      key: string,
+      value: unknown,
+    ) => Promise<boolean>;
   };
 
   /** UI-расширения (слоты хоста) */
   extensions: {
     /** Регистрирует компонент в слоте */
     register: (registration: {
-      moduleId: string;
       slotName: string;
       component: Component;
       order?: number;
       label?: string;
     }) => void;
     /** Снимает регистрацию компонента */
-    unregister: (moduleId: string, slotName: string) => void;
+    unregister: (slotName: string) => void;
   };
 
   /** Активная игровая система мира */

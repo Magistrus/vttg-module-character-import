@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { hasLocalSheet, localSheet as fixture } from '@/testing/localSheet';
 import { parseSheetText } from '@/sheet/parse';
+import { createHostApi } from '@/testing/apiStub';
 
 import { runImport } from './runImport';
 
@@ -21,6 +22,14 @@ const options = {
   isPublic: true,
 };
 
+/** Лист на сайте, с которого импортируют */
+const source = {
+  sheetId: 'sheet-1',
+  version: 5,
+  updatedAt: '2026-12-01T10:00:00Z',
+  avatarUrl: null,
+};
+
 /**
  * Собирает заглушку хостового API: запоминает, что модуль отправил на создание.
  *
@@ -35,20 +44,7 @@ function createApiStub(): {
     name: input.name,
   }));
 
-  const api = {
-    actors: { create, update: vi.fn() },
-    scene: { isGM: () => true, getLoggedUserId: () => 'user-7' },
-    modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-    notifications: {
-      info: vi.fn(),
-      warning: vi.fn(),
-      error: vi.fn(),
-      success: vi.fn(),
-    },
-    settings: { get: vi.fn(), set: vi.fn() },
-    extensions: { register: vi.fn(), unregister: vi.fn() },
-    system: { getActiveSystemId: () => 'dnd5e-2024' },
-  } satisfies VttgModuleApi;
+  const api = createHostApi({ actors: { create, update: vi.fn() } });
 
 
   return { api, create };
@@ -58,7 +54,7 @@ describe('runImport', () => {
   it.skipIf(!hasLocalSheet)('отправляет хосту собранного актёра и возвращает итог', async () => {
     const { api, create } = createApiStub();
 
-    const result = await runImport(api, sheet, options);
+    const result = await runImport(api, sheet, options, source);
 
     expect(create).toHaveBeenCalledTimes(1);
 
@@ -67,6 +63,11 @@ describe('runImport', () => {
     expect(input.name).toBe('Гоги Импортированный');
     expect(input.ownerIds).toEqual(['user-7']);
     expect(input.isPublic).toBe(true);
+    expect(input.moduleData).toMatchObject({ 'character-import': { sheet: {
+      sheetId: 'sheet-1',
+      version: 5,
+      options: { importFeatures: true, isPublic: true },
+    } } });
 
     expect(result).toEqual({
       actorId: 'actor-42',
@@ -83,7 +84,7 @@ describe('runImport', () => {
 
     delete api.actors;
 
-    await expect(runImport(api, sheet, options)).rejects.toThrowError(
+    await expect(runImport(api, sheet, options, source)).rejects.toThrowError(
       /нет секции «api\.actors»/,
     );
   });
@@ -98,7 +99,7 @@ describe('runImport', () => {
       update: vi.fn(),
     };
 
-    await expect(runImport(api, sheet, options)).rejects.toThrowError(
+    await expect(runImport(api, sheet, options, source)).rejects.toThrowError(
       /не подтвердил создание/,
     );
   });

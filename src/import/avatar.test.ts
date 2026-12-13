@@ -2,6 +2,8 @@ import type { VttgModuleApi } from '@/types/vttg';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createHostApi } from '@/testing/apiStub';
+
 import { buildAvatarFileName, importAvatar } from './avatar';
 
 /**
@@ -11,25 +13,7 @@ import { buildAvatarFileName, importAvatar } from './avatar';
  * @returns заглушка API, достаточная для `importAvatar`
  */
 function createApi(upload?: VttgModuleApi['assets']): VttgModuleApi {
-  const api: VttgModuleApi = {
-    scene: { isGM: () => true, getLoggedUserId: () => 'user-1' },
-    modals: { open: vi.fn(), close: vi.fn(), closeAll: vi.fn() },
-    notifications: {
-      info: vi.fn(),
-      warning: vi.fn(),
-      error: vi.fn(),
-      success: vi.fn(),
-    },
-    settings: { get: vi.fn(), set: vi.fn() },
-    extensions: { register: vi.fn(), unregister: vi.fn() },
-    system: { getActiveSystemId: () => 'dnd5e-2024' },
-  };
-
-  if (upload) {
-    api.assets = upload;
-  }
-
-  return api;
+  return createHostApi(upload ? { assets: upload } : {});
 }
 
 afterEach(() => {
@@ -83,7 +67,10 @@ describe('importAvatar', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(new Blob(['картинка']), { status: 200 })),
+      vi.fn(async () => new Response(
+        new Blob(['картинка'], { type: 'image/png' }),
+        { status: 200 },
+      )),
     );
 
     const result = await importAvatar(
@@ -94,6 +81,46 @@ describe('importAvatar', () => {
 
     expect(upload).toHaveBeenCalledWith('avatars', 'gogi.png', expect.anything());
     expect(result).toEqual({ path: 'avatars/gogi.webp' });
+  });
+
+  it('не кладёт в мир страницу, пришедшую вместо картинки', async () => {
+    const upload = vi.fn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(
+        new Blob(['<!doctype html>'], { type: 'text/html' }),
+        { status: 200 },
+      )),
+    );
+
+    const result = await importAvatar(
+      createApi({ upload, resolveUrl: vi.fn() }),
+      'https://ttg.club/media/gogi.png',
+      'Гоги',
+    );
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.path).toBe('https://ttg.club/media/gogi.png');
+    expect(result.warning).toMatch(/text\/html/);
+  });
+
+  it('неполную ссылку не качает и в актёра не кладёт', async () => {
+    const fetchSpy = vi.fn();
+    const upload = vi.fn();
+
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const result = await importAvatar(
+      createApi({ upload, resolveUrl: vi.fn() }),
+      '/s3/character-sheets/user/gogi.webp',
+      'Гоги',
+    );
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.path).toBeNull();
+    expect(result.warning).toMatch(/неполную ссылку/);
   });
 
   it('оставляет ссылку и объясняет, если сайт не отдал картинку', async () => {

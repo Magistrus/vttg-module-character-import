@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { hasLocalSheet, localSheet as fixture } from '@/testing/localSheet';
 import { parseSheetText } from '@/sheet/parse';
 
-import { buildActorDraft, buildDescription, collectWarnings } from './actor';
+import { buildActorDraft, collectWarnings } from './actor';
+import { buildPersonality } from './personality';
 
 /** Лист дварфа-воина 1 уровня из `fixtures/` — эталон для всех проверок */
 const sheet = parseSheetText(JSON.stringify(fixture));
@@ -353,12 +354,11 @@ describe.skipIf(!hasLocalSheet)('buildActorDraft — черты и инвент�
 });
 
 describe.skipIf(!hasLocalSheet)('описание и предупреждения', () => {
-  it('складывает внешность персонажа в описание', () => {
-    expect(buildDescription(sheet)).toContain(
-      '**Мировоззрение:** Законопослушный Нейтральный',
-    );
-
-    expect(buildDescription(sheet)).toContain('**Глаза:** Карие');
+  it('переносит личность персонажа в блок системы', () => {
+    expect(buildPersonality(sheet)).toMatchObject({
+      alignment: 'lawful-neutral',
+      eyes: 'Карие',
+    });
   });
 
   it('не жалуется, когда переносить нечего', () => {

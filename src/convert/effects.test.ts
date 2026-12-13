@@ -128,21 +128,28 @@ describe('перенос эффектов', () => {
     );
   });
 
-  it('эффект без понятных системе изменений не переносится', () => {
-    expect(effects.some((effect) => effect.id === 'stonecunning')).toBe(false);
+  it('эффект без понятных системе изменений переносится с действием, без незнакомого', () => {
+    const stonecunning = effects.find((effect) => effect.id === 'stonecunning');
+
+    expect(stonecunning).toMatchObject({
+      changes: [],
+      activation: { mode: 'use', counter: 'stonecunning' },
+      duration: { type: 'minutes', value: 10 },
+    });
     expect(warnings).toContain(
-      '«Знание камня»: система не знает sense.tremorsense — эффект не перенесён.',
+      '«Знание камня»: перенесён без sense.tremorsense — этого система не знает.',
     );
   });
 
-  it('эффект на цель не переносится и называется в предупреждениях', () => {
-    expect(effects.some((effect) => effect.id === 'turn-undead')).toBe(false);
-    expect(
-      warnings.some((warning) =>
-        warning.startsWith('Эффекты на цель не переносятся')
-        && warning.includes('«Изгнание нежити» (Божественный канал)'),
-      ),
-    ).toBe(true);
+  it('эффект на цель ложится на актёра: цель система выберет при применении', () => {
+    const turnUndead = effects.find((effect) => effect.id === 'turn-undead');
+
+    expect(turnUndead).toMatchObject({
+      effectTarget: 'target',
+      conditionKey: 'frightened',
+      flags: ['attack.disadvantage'],
+      originId: 'class:cleric-phb:bozhestvennyj-kanal',
+    });
   });
 
   it('эффект самого персонажа переносится без ссылки на умение', () => {
@@ -163,5 +170,84 @@ describe('перенос эффектов', () => {
     const unlinked = buildActorEffects(sheet, false).effects;
 
     expect(unlinked.every((effect) => effect.originId === undefined)).toBe(true);
+  });
+});
+
+describe('поля применения эффекта сайта', () => {
+  /** Эффекты «Откровения небес» аасимара — формы из экспорта листа TTG Club */
+  const aasimar = parseSheetText(
+    JSON.stringify({
+      name: 'Марта',
+      abilities: {
+        strength: 10,
+        dexterity: 10,
+        constitution: 10,
+        intelligence: 10,
+        wisdom: 10,
+        charisma: 10,
+      },
+      features: [
+        {
+          id: 'species:Откровение небес',
+          name: 'Откровение небес',
+          activeEffects: [
+            {
+              id: 'effect-aasimar-phb-inner-radiance',
+              name: 'Сияющая душа',
+              description: 'Яркий свет 10 фт.',
+              disabled: true,
+              origin: 'feature',
+              transfer: false,
+              duration: { type: 'minutes', value: 1 },
+              changes: [],
+              flags: [],
+              effectTarget: 'self',
+              variant: { group: 'celestial-revelation' },
+              activation: { mode: 'use', counter: 'celestial-revelation' },
+              light: { bright: 2, dim: 4 },
+              sourceActorId: 'чужой-актёр',
+            },
+            {
+              id: 'effect-aasimar-phb-celestial-revelation-damage-radiant',
+              name: 'Откровение небес: урон (излучение)',
+              disabled: true,
+              origin: 'feature',
+              duration: { type: 'instant' },
+              changes: [],
+              flags: [],
+              effectTarget: 'target',
+              damageParts: [{ formula: '@prof', type: 'radiant' }],
+              triggers: [{ event: 'hit' }],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+
+  const { effects, warnings } = buildActorEffects(aasimar, true);
+
+  it('эффект из одного описания переносится с вариантом, действием и светом', () => {
+    expect(effects[0]).toMatchObject({
+      id: 'effect-aasimar-phb-inner-radiance',
+      changes: [],
+      variant: { group: 'celestial-revelation' },
+      activation: { mode: 'use', counter: 'celestial-revelation' },
+      light: { bright: 2, dim: 4 },
+    });
+    expect(effects[0]).not.toHaveProperty('effectTarget');
+  });
+
+  it('поля состояния наложенного эффекта не переносятся', () => {
+    expect(effects[0]).not.toHaveProperty('sourceActorId');
+  });
+
+  it('урон «на цель» переносится с формулой и триггером', () => {
+    expect(effects[1]).toMatchObject({
+      effectTarget: 'target',
+      damageParts: [{ formula: '@prof', type: 'radiant' }],
+      triggers: [{ event: 'hit' }],
+    });
+    expect(warnings).toEqual([]);
   });
 });

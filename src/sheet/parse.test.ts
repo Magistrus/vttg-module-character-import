@@ -5,7 +5,6 @@ import { hasLocalSheet, localSheet as fixture } from '@/testing/localSheet';
 import {
   countCounters,
   dropNullProperties,
-  isSheetFileName,
   parseSheetText,
   resolveTotalLevel,
   summarizeSheet,
@@ -13,14 +12,6 @@ import {
 
 /** Текст листа-эталона из `fixtures/` */
 const sheetText = JSON.stringify(fixture);
-
-describe('isSheetFileName', () => {
-  it('принимает только JSON', () => {
-    expect(isSheetFileName('Гоги.json')).toBe(true);
-    expect(isSheetFileName('ГОГИ.JSON')).toBe(true);
-    expect(isSheetFileName('map.dd2vtt')).toBe(false);
-  });
-});
 
 /** Минимальный лист, который принимает схема */
 const MINIMAL_SHEET = {

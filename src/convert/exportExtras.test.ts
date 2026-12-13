@@ -154,7 +154,7 @@ describe('эффекты самого предмета', () => {
     });
 
     expect(collectWarnings(sheet, 'pending')).toContain(
-      '«Чутьё» (Шлем): система не знает sense.tremorsense — эффект не перенесён.',
+      '«Чутьё» (Шлем): перенесён без sense.tremorsense — этого система не знает.',
     );
   });
 });
@@ -169,15 +169,16 @@ describe('заметки листа', () => {
   it('собираются разделами, пустые пропускаются', () => {
     const markdown = buildNotes(parseWith({ notes }));
 
-    expect(markdown).toContain('### Долги');
-    expect(markdown).toContain('### Заметка\n\nБез заголовка');
+    expect(markdown).toContain('## Долги');
+    expect(markdown).toContain('## Заметка\n\nБез заголовка');
     expect(markdown).not.toContain('Пустая');
   });
 
-  it('уходят в описание актёра под своим заголовком', () => {
+  it('уходят во вкладку «Заметки» актёра, а не в описание', () => {
     const { actor } = buildActorDraft(parseWith({ notes }), fullOptions);
 
-    expect(actor.description).toContain('## Заметки');
+    expect(actor.notes).toContain('## Долги');
+    expect(actor).not.toHaveProperty('description');
   });
 
   it('не переносятся, если галочка снята', () => {
@@ -186,6 +187,64 @@ describe('заметки листа', () => {
       importNotes: false,
     });
 
-    expect(actor.description).toBeUndefined();
+    expect(actor.notes).toBe('');
+  });
+});
+
+describe('личность и заметки в хранимой форме редактора', () => {
+  const personality = {
+    alignment: 'Законопослушный Добрый',
+    age: '33',
+    height: '',
+    weight: '',
+    eyes: 'Зелёные',
+    hair: '',
+    skin: '',
+    description: '["Выросла в {@b порту}"]',
+  };
+
+  it('личность уходит в system.personality, а не в описание актёра', () => {
+    const { actor } = buildActorDraft(parseWith({ personality }), fullOptions);
+
+    expect(actor.system.personality).toEqual({
+      alignment: 'lawful-good',
+      age: '33',
+      height: '',
+      weight: '',
+      eyes: 'Зелёные',
+      hair: '',
+      skin: '',
+      description: 'Выросла в **порту**',
+    });
+    expect(actor.description ?? '').not.toContain('Зелёные');
+  });
+
+  it('незнакомое мировоззрение не теряется — первой строкой описания', () => {
+    const { actor } = buildActorDraft(
+      parseWith({ personality: { ...personality, alignment: 'Своё' } }),
+      fullOptions,
+    );
+
+    expect(actor.system.personality?.alignment).toBe('');
+    expect(actor.system.personality?.description).toBe(
+      '**Мировоззрение:** Своё\n\nВыросла в **порту**',
+    );
+  });
+
+  it('без галочки личность не переносится', () => {
+    const { actor } = buildActorDraft(
+      parseWith({ personality }),
+      { ...fullOptions, importPersonality: false },
+    );
+
+    expect(actor.system).not.toHaveProperty('personality');
+  });
+
+  it('текст заметки разворачивается из JSON-строки блоков', () => {
+    const markdown = buildNotes(parseWith({
+      notes: [{ id: '1', title: 'Долги', content: '["Должен {@b 50 зм} гному"]' }],
+    }));
+
+    expect(markdown).toBe('## Долги\n\nДолжен **50 зм** гному');
   });
 });

@@ -23,10 +23,11 @@ import type { SpellImportResult } from '@/import/spells';
 import type { ActorSpell } from '@/spells/actorSpell';
 import type { VttgActorCreateInput } from '@/types/vttg';
 
-import { isDataUrl } from '@/import/avatar';
+import { isDataUrl, isFetchableSource } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
-import { richTextToMarkdown } from '@/sheet/richText';
+import { storedMarkupToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
+import { readEmbeddedSpells } from '@/spells/embedded';
 import { isCustomSpellUrl } from '@/spells/match';
 
 import { buildBackground, buildClasses, buildSpecies } from './classes';
@@ -35,17 +36,17 @@ import { buildActorEffects } from './effects';
 import { buildFeatures } from './features';
 import {
   buildInventory,
+  collectCardOnlyItems,
   collectItemEffectWarnings,
   collectUnknownWeapons,
   collectUnmappedBonusItems,
 } from './inventory';
 import { CURRENCY_BY_COIN, isAbilityKey, sizeByLabel } from './keys';
 import { buildCarryingCapacity, buildPreparedLimit } from './limits';
+import { buildPersonality } from './personality';
 import { buildProficiencies } from './proficiencies';
 import { buildUsedSpellSlots } from './slots';
 
-/** Заголовок раздела заметок в описании актёра */
-const NOTES_HEADING = 'Заметки';
 
 /** Заголовок заметки, у которой на листе нет своего */
 const NOTE_TITLE_FALLBACK = 'Заметка';
@@ -89,9 +90,9 @@ export interface ImportOptions {
   importFeatures: boolean;
   /** Переносить инвентарь */
   importInventory: boolean;
-  /** Переносить внешность и характер в описание */
+  /** Переносить личность: мировоззрение, приметы и описание (`system.personality`) */
   importPersonality: boolean;
-  /** Переносить заметки листа в описание */
+  /** Переносить заметки листа во вкладку «Заметки» (`notes`) */
   importNotes: boolean;
   /** Сделать импортировавшего владельцем актёра */
   assignOwner: boolean;
@@ -199,46 +200,11 @@ function buildCurrency(sheet: CharacterSheet): DndCurrency {
 }
 
 /**
- * Собирает описание персонажа из блока внешности и характера.
- *
- * @param sheet - лист персонажа
- * @returns описание в markdown (пустая строка, если блока нет)
- */
-export function buildDescription(sheet: CharacterSheet): string {
-  const personality = sheet.personality;
-
-  if (!personality) {
-    return '';
-  }
-
-  const traits: Array<[string, string | undefined]> = [
-    ['Мировоззрение', personality.alignment],
-    ['Возраст', personality.age],
-    ['Рост', personality.height],
-    ['Вес', personality.weight],
-    ['Глаза', personality.eyes],
-    ['Волосы', personality.hair],
-    ['Кожа', personality.skin],
-  ];
-
-  const lines = traits
-    .filter(([, value]) => Boolean(value))
-    .map(([label, value]) => `**${label}:** ${value}`);
-
-  const description = personality.description?.trim();
-
-  if (description) {
-    lines.push('', description);
-  }
-
-  return lines.join('\n');
-}
-
-/**
  * Собирает заметки листа в markdown: каждая — разделом со своим заголовком.
  *
- * Текст заметки хранится в форме редактора сайта — строкой с разметкой
- * `{@glossary …}`; она разворачивается так же, как описания черт. Пустые
+ * Текст заметки хранится в форме редактора сайта — JSON-строкой блоков (у
+ * старых листов строкой с разметкой `{@glossary …}`); она разворачивается так
+ * же, как описания черт. Пустые
  * заметки пропускаются, заметка без заголовка получает «Заметка».
  *
  * @param sheet - лист персонажа
@@ -247,35 +213,15 @@ export function buildDescription(sheet: CharacterSheet): string {
 export function buildNotes(sheet: CharacterSheet): string {
   return (sheet.notes ?? [])
     .map((note) => {
-      const body = richTextToMarkdown(note.content ? [note.content] : []);
+      const body = storedMarkupToMarkdown(note.content);
       const title = note.title?.trim() || NOTE_TITLE_FALLBACK;
 
-      return body ? `### ${title}\n\n${body}` : '';
+      return body ? `## ${title}\n\n${body}` : '';
     })
     .filter((section) => section.length > 0)
     .join('\n\n');
 }
 
-/**
- * Собирает описание актёра из выбранных частей листа.
- *
- * @param sheet - лист персонажа
- * @param options - что переносить
- * @returns описание в markdown (пустая строка, если переносить нечего)
- */
-function buildActorDescription(
-  sheet: CharacterSheet,
-  options: ImportOptions,
-): string {
-  const notes = options.importNotes ? buildNotes(sheet) : '';
-
-  return [
-    options.importPersonality ? buildDescription(sheet) : '',
-    notes ? `## ${NOTES_HEADING}\n\n${notes}` : '',
-  ]
-    .filter((part) => part.length > 0)
-    .join('\n\n');
-}
 
 /**
  * Собирает характеристику для расчёта инициативы.
@@ -293,36 +239,74 @@ function resolveInitiativeAbility(
 
 /**
  * Что известно о переносе заклинаний к моменту предупреждений:
- * - `unsupported` — приложение не даёт модулю компендиум, переносить нечем;
- * - `pending` — перенос будет (предупреждение до импорта);
+ * - `unsupported` — до импорта; приложение не даёт модулю компендиум, и
+ *   перенесутся только заклинания, которые сайт отдал записью;
+ * - `pending` — до импорта; чего сайт не отдал, найдётся в компендиуме;
  * - итог переноса — после импорта.
  */
 export type SpellNotice = 'unsupported' | 'pending' | SpellImportResult;
 
 /**
- * Предупреждения о заклинаниях, когда перенести их нечем.
+ * Предупреждение о заклинаниях без эффектов.
+ *
+ * @param names - названия заклинаний
+ * @returns предупреждение
+ */
+function buildCardOnlyWarning(names: readonly string[]): string {
+  return (
+    `Заклинания без активных эффектов (${names.length}): без подписки TTG Club `
+    + 'сайт не отдаёт эффекты заклинаний не из SRD — настройте их вручную или '
+    + `оформите подписку и импортируйте лист заново: ${names.join(', ')}.`
+  );
+}
+
+/**
+ * Предупреждения о заклинаниях до импорта: что ляжет записью с сайта, что
+ * придётся искать в каталоге мира и что перенести нечем.
  *
  * @param sheet - лист персонажа
+ * @param isCatalogAvailable - даёт ли приложение компендиум мира
  * @returns предупреждения
  */
-function collectUnsupportedSpellWarnings(sheet: CharacterSheet): string[] {
+function collectPendingSpellWarnings(
+  sheet: CharacterSheet,
+  isCatalogAvailable: boolean,
+): string[] {
   const spells = collectSheetSpells(sheet, resolveTotalLevel(sheet));
-  const bookSpells = spells.filter((spell) => !isCustomSpellUrl(spell.url));
-  const customSpells = spells.filter((spell) => isCustomSpellUrl(spell.url));
+  const embedded = readEmbeddedSpells(sheet);
   const warnings: string[] = [];
+
+  const cardOnly = spells.filter(
+    (spell) => spell.url !== undefined && embedded.get(spell.url)?.isCardOnly,
+  );
+
+  if (cardOnly.length > 0) {
+    warnings.push(buildCardOnlyWarning(cardOnly.map((spell) => spell.name)));
+  }
+
+  const notFromSite = spells.filter(
+    (spell) => spell.url === undefined || !embedded.has(spell.url),
+  );
+
+  const bookSpells = notFromSite.filter((spell) => !isCustomSpellUrl(spell.url));
+  const customSpells = notFromSite.filter((spell) => isCustomSpellUrl(spell.url));
 
   if (bookSpells.length > 0) {
     warnings.push(
-      `Заклинания (${bookSpells.length}) не переносятся: это приложение не даёт `
-        + 'модулю компендиум мира — добавьте их персонажу из компендиума после '
-        + `импорта: ${bookSpells.map((spell) => spell.name).join(', ')}.`,
+      isCatalogAvailable
+        ? `Заклинаний (${bookSpells.length}) сайт не отдал (скрыты или удалены) — `
+          + 'они ищутся в компендиуме мира, а которых там нет, будут заведены в '
+          + '«Мастерской».'
+        : `Заклинания (${bookSpells.length}) не переносятся: сайт их не отдал `
+          + '(скрыты или удалены), а компендиум мира это приложение модулю не '
+          + `даёт: ${bookSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
 
   if (customSpells.length > 0) {
     warnings.push(
-      `Заклинания-копии с сайта (${customSpells.length}) не переносятся: у них `
-        + 'нет книжной ссылки — поищите их в компендиуме по названию: '
+      `Свои заклинания с сайта (${customSpells.length}) собираются из полей листа `
+        + 'и заводятся в «Мастерской» мира — проверьте их после импорта: '
         + `${customSpells.map((spell) => spell.name).join(', ')}.`,
     );
   }
@@ -338,6 +322,10 @@ function collectUnsupportedSpellWarnings(sheet: CharacterSheet): string[] {
  */
 function collectSpellResultWarnings(result: SpellImportResult): string[] {
   const warnings: string[] = [];
+
+  if (result.cardOnly.length > 0) {
+    warnings.push(buildCardOnlyWarning(result.cardOnly));
+  }
 
   if (result.createdInWorkshop.length > 0) {
     warnings.push(
@@ -365,19 +353,8 @@ function collectSpellWarnings(
   sheet: CharacterSheet,
   notice: SpellNotice,
 ): string[] {
-  if (notice === 'unsupported') {
-    return collectUnsupportedSpellWarnings(sheet);
-  }
-
-  if (notice === 'pending') {
-    const count = collectSheetSpells(sheet, resolveTotalLevel(sheet)).length;
-
-    return count > 0
-      ? [
-          `Заклинания (${count}) переносятся из компендиума мира; которых в `
-            + 'мире нет, будут заведены в «Мастерской».',
-        ]
-      : [];
+  if (notice === 'unsupported' || notice === 'pending') {
+    return collectPendingSpellWarnings(sheet, notice === 'pending');
   }
 
   return collectSpellResultWarnings(notice);
@@ -420,6 +397,17 @@ export function collectWarnings(
     warnings.push(
       `Вид оружия не узнан: ${unknownWeapons.join(', ')} — бонус мастерства к атаке `
         + 'не добавится, пока вид не выбран в карточке оружия.',
+    );
+  }
+
+  const cardOnlyItems = collectCardOnlyItems(sheet);
+
+  if (cardOnlyItems.length > 0) {
+    warnings.push(
+      `Предметы без активных эффектов (${cardOnlyItems.length}): без подписки `
+        + 'TTG Club сайт не отдаёт эффекты предметов не из SRD — настройте их '
+        + 'вручную или оформите подписку и импортируйте лист заново: '
+        + `${cardOnlyItems.join(', ')}.`,
     );
   }
 
@@ -540,26 +528,34 @@ export function buildActorDraft(
   context: DraftContext = {},
 ): ActorDraft {
   const { ownerId = null, avatar, spellImport } = context;
-  const description = buildActorDescription(sheet, options);
+  const personality = options.importPersonality ? buildPersonality(sheet) : null;
   // Без итога переноса встроенную картинку в актёра не кладём: строка в сотни
-  // килобайт раздула бы документ (см. `import/avatar`).
+  // килобайт раздула бы документ; неполный путь не открыть с адреса VTTG
+  // (см. `import/avatar`).
   const sheetPicture =
-    sheet.avatarUrl && !isDataUrl(sheet.avatarUrl) ? sheet.avatarUrl : null;
+    sheet.avatarUrl
+    && !isDataUrl(sheet.avatarUrl)
+    && isFetchableSource(sheet.avatarUrl)
+      ? sheet.avatarUrl
+      : null;
   const picture = avatar === undefined ? sheetPicture : avatar;
 
   const actor: CharacterActorInput = {
     name: options.name.trim() || sheet.name,
     ...(picture ? { avatar: picture } : {}),
-    ...(description ? { description } : {}),
     token: buildToken(sheet, picture),
     isPublic: options.isPublic,
     ...(options.assignOwner && ownerId ? { ownerIds: [ownerId] } : {}),
-    system: buildActorSystem(sheet),
+    system: {
+      ...buildActorSystem(sheet),
+      ...(personality ? { personality } : {}),
+    },
     features: options.importFeatures ? buildFeatures(sheet) : [],
     equipment: options.importInventory ? buildInventory(sheet) : [],
     spells: spellImport?.spells ?? [],
     activeEffects: buildActorEffects(sheet, options.importFeatures).effects,
-    notes: '',
+    // Вкладка «Заметки» листа системы показывает именно это поле.
+    notes: options.importNotes ? buildNotes(sheet) : '',
   };
 
   return {

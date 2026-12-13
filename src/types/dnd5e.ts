@@ -386,6 +386,39 @@ export interface DndHomebrewSpell {
   sourceKey: 'hb';
 }
 
+/** Мировоззрение персонажа — ключ системы */
+export type DndAlignment =
+  | 'lawful-good'
+  | 'neutral-good'
+  | 'chaotic-good'
+  | 'lawful-neutral'
+  | 'true-neutral'
+  | 'chaotic-neutral'
+  | 'lawful-evil'
+  | 'neutral-evil'
+  | 'chaotic-evil'
+  | 'unaligned';
+
+/** Личность персонажа: мировоззрение, приметы и подробное описание */
+export interface DndPersonality {
+  /** Мировоззрение (пустая строка — не выбрано) */
+  alignment: DndAlignment | '';
+  /** Возраст */
+  age: string;
+  /** Рост */
+  height: string;
+  /** Вес */
+  weight: string;
+  /** Глаза */
+  eyes: string;
+  /** Волосы */
+  hair: string;
+  /** Кожа */
+  skin: string;
+  /** Подробное описание (markdown) */
+  description: string;
+}
+
 /** Состояние счётчика ресурса на актёре */
 export interface DndCounterState {
   /** Ключ счётчика */
@@ -484,6 +517,17 @@ export interface DndActorActiveEffect {
   flags: string[];
   /** Состояние, которое эффект изображает */
   conditionKey?: string;
+  /**
+   * Кому достаётся эффект: `target` — цели применения, `zone` — области;
+   * нет поля — носителю
+   */
+  effectTarget?: 'target' | 'zone';
+  /**
+   * Прочие поля эффекта системы, которые лист несёт в той же форме: действие
+   * применения, вариант, свет, аура, урон, спасбросок наложения, триггеры…
+   * (см. `SYSTEM_EFFECT_FIELDS` в `convert/effects`)
+   */
+  [systemField: string]: unknown;
 }
 
 /**
@@ -511,17 +555,23 @@ export interface DndItemActiveEffect {
   transfer: boolean;
   /** Длительность */
   duration: DndEffectDuration;
-  /**
-   * Кому достаётся эффект: `target` — цели при попадании атакой предметом;
-   * нет поля — носителю, пока предмет надет.
-   */
-  effectTarget?: 'target';
   /** Числовые изменения */
   changes: DndEffectChange[];
   /** Булевые флаги */
   flags: string[];
   /** Состояние, которое эффект изображает */
   conditionKey?: string;
+  /**
+   * Кому достаётся эффект: `target` — цели применения, `zone` — области;
+   * нет поля — носителю, пока предмет надет
+   */
+  effectTarget?: 'target' | 'zone';
+  /**
+   * Прочие поля эффекта системы, которые лист несёт в той же форме: действие
+   * применения, вариант, свет, аура, урон, спасбросок наложения, триггеры…
+   * (см. `SYSTEM_EFFECT_FIELDS` в `convert/effects`)
+   */
+  [systemField: string]: unknown;
 }
 
 /** Предмет инвентаря актёра */
@@ -630,4 +680,6 @@ export type DndActorSystem = {
   pactSlotsUsed: number;
   /** Счётчики ресурсов */
   classCounters: DndCounterState[];
+  /** Личность персонажа (вкладка «Личность»); нет — не переносили */
+  personality?: DndPersonality;
 };

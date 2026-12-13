@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { richTextToMarkdown, unwrapSiteMarkup } from './richText';
+import { richTextToMarkdown, storedMarkupToMarkdown, unwrapSiteMarkup } from './richText';
 
 describe('unwrapSiteMarkup', () => {
   it('оставляет от ссылки на справочник только её текст', () => {
@@ -104,5 +104,31 @@ describe('richTextToMarkdown', () => {
   it('возвращает пустую строку для пустого описания', () => {
     expect(richTextToMarkdown(undefined)).toBe('');
     expect(richTextToMarkdown([])).toBe('');
+  });
+});
+
+describe('storedMarkupToMarkdown', () => {
+  it('разворачивает JSON-строку блоков редактора сайта', () => {
+    expect(storedMarkupToMarkdown('["Должен {@b 50 зм}", "гному"]')).toBe(
+      'Должен **50 зм**\n\nгному',
+    );
+  });
+
+  it('пустой массив блоков — пустой текст, а не «[]»', () => {
+    expect(storedMarkupToMarkdown('[]')).toBe('');
+  });
+
+  it('обычный текст старого листа берёт как есть', () => {
+    expect(storedMarkupToMarkdown('Должен {@b 50 зм}')).toBe('Должен **50 зм**');
+  });
+
+  it('текст, случайно похожий на JSON, не теряет', () => {
+    expect(storedMarkupToMarkdown('[15]')).toBe('15');
+    expect(storedMarkupToMarkdown('[не json')).toBe('[не json');
+  });
+
+  it('пустое поле — пустой текст', () => {
+    expect(storedMarkupToMarkdown(undefined)).toBe('');
+    expect(storedMarkupToMarkdown('  ')).toBe('');
   });
 });

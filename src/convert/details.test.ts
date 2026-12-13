@@ -170,7 +170,7 @@ describe('свой предмет с сайта', () => {
 });
 
 describe('свои заклинания с сайта', () => {
-  it('предупреждает о них отдельно: искать их по названию', () => {
+  it('предупреждает о них отдельно: они заводятся в «Мастерской»', () => {
     const sheet = parseSheetText(
       JSON.stringify({
         ...MINIMAL_SHEET,
@@ -185,7 +185,7 @@ describe('свои заклинания с сайта', () => {
 
     expect(warnings).toContainEqual(expect.stringContaining('Заклинания (1)'));
     expect(warnings).toContainEqual(
-      expect.stringMatching(/^Заклинания-копии с сайта \(1\).*Жуткий смех Таши/),
+      expect.stringMatching(/^Свои заклинания с сайта \(1\).*Жуткий смех Таши/),
     );
   });
 });

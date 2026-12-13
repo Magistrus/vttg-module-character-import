@@ -10,9 +10,6 @@ import { counterKeyFromId } from './counterKey';
 import { characterSheetSchema } from './schema';
 import { collectSheetSpells } from './spells';
 
-/** Расширения, которые модуль принимает как лист персонажа */
-export const SHEET_EXTENSIONS = ['.json'];
-
 /** Краткая сводка по листу — то, что показывается в мастере импорта */
 export interface SheetSummary {
   /** Имя персонажа */
@@ -48,18 +45,6 @@ export interface SheetSummary {
 }
 
 /**
- * Проверяет, похоже ли имя файла на лист персонажа.
- *
- * @param fileName - имя файла
- * @returns true, если расширение известно модулю
- */
-export function isSheetFileName(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-
-  return SHEET_EXTENSIONS.some((extension) => lower.endsWith(extension));
-}
-
-/**
  * Убирает из объектов свойства со значением `null`.
  *
  * Сайт пишет `null` в смысле «значения нет» где угодно: `avatarUrl`, ссылка
@@ -92,21 +77,14 @@ export function dropNullProperties(value: unknown): unknown {
 }
 
 /**
- * Разбирает текст файла как лист персонажа.
+ * Разбирает данные как лист персонажа: документ листа с сайта или
+ * содержимое файла.
  *
- * @param source - содержимое файла
+ * @param raw - документ листа
  * @returns разобранный лист
- * @throws Error если это не JSON или не лист персонажа
+ * @throws Error если это не лист персонажа
  */
-export function parseSheetText(source: string): CharacterSheet {
-  let raw: unknown;
-
-  try {
-    raw = JSON.parse(source);
-  } catch {
-    throw new Error('Файл не читается как JSON — выберите файл экспорта листа');
-  }
-
+export function parseSheetData(raw: unknown): CharacterSheet {
   const parsed = characterSheetSchema.safeParse(dropNullProperties(raw));
 
   if (!parsed.success) {
@@ -124,13 +102,22 @@ export function parseSheetText(source: string): CharacterSheet {
 }
 
 /**
- * Читает выбранный файл и разбирает его как лист персонажа.
+ * Разбирает текст файла как лист персонажа.
  *
- * @param file - файл, выбранный пользователем
+ * @param source - содержимое файла
  * @returns разобранный лист
+ * @throws Error если это не JSON или не лист персонажа
  */
-export async function parseSheetFile(file: File): Promise<CharacterSheet> {
-  return parseSheetText(await file.text());
+export function parseSheetText(source: string): CharacterSheet {
+  let raw: unknown;
+
+  try {
+    raw = JSON.parse(source);
+  } catch {
+    throw new Error('Файл не читается как JSON — выберите файл экспорта листа');
+  }
+
+  return parseSheetData(raw);
 }
 
 /**
