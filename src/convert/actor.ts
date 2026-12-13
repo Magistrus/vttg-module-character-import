@@ -25,7 +25,7 @@ import type { VttgActorCreateInput } from '@/types/vttg';
 
 import { isDataUrl, isFetchableSource } from '@/import/avatar';
 import { resolveTotalLevel } from '@/sheet/parse';
-import { richTextToMarkdown } from '@/sheet/richText';
+import { storedMarkupToMarkdown } from '@/sheet/richText';
 import { collectSheetSpells } from '@/sheet/spells';
 import { readEmbeddedSpells } from '@/spells/embedded';
 import { isCustomSpellUrl } from '@/spells/match';
@@ -43,11 +43,10 @@ import {
 } from './inventory';
 import { CURRENCY_BY_COIN, isAbilityKey, sizeByLabel } from './keys';
 import { buildCarryingCapacity, buildPreparedLimit } from './limits';
+import { buildPersonality } from './personality';
 import { buildProficiencies } from './proficiencies';
 import { buildUsedSpellSlots } from './slots';
 
-/** Заголовок раздела заметок в описании актёра */
-const NOTES_HEADING = 'Заметки';
 
 /** Заголовок заметки, у которой на листе нет своего */
 const NOTE_TITLE_FALLBACK = 'Заметка';
@@ -91,9 +90,9 @@ export interface ImportOptions {
   importFeatures: boolean;
   /** Переносить инвентарь */
   importInventory: boolean;
-  /** Переносить внешность и характер в описание */
+  /** Переносить личность: мировоззрение, приметы и описание (`system.personality`) */
   importPersonality: boolean;
-  /** Переносить заметки листа в описание */
+  /** Переносить заметки листа во вкладку «Заметки» (`notes`) */
   importNotes: boolean;
   /** Сделать импортировавшего владельцем актёра */
   assignOwner: boolean;
@@ -201,46 +200,11 @@ function buildCurrency(sheet: CharacterSheet): DndCurrency {
 }
 
 /**
- * Собирает описание персонажа из блока внешности и характера.
- *
- * @param sheet - лист персонажа
- * @returns описание в markdown (пустая строка, если блока нет)
- */
-export function buildDescription(sheet: CharacterSheet): string {
-  const personality = sheet.personality;
-
-  if (!personality) {
-    return '';
-  }
-
-  const traits: Array<[string, string | undefined]> = [
-    ['Мировоззрение', personality.alignment],
-    ['Возраст', personality.age],
-    ['Рост', personality.height],
-    ['Вес', personality.weight],
-    ['Глаза', personality.eyes],
-    ['Волосы', personality.hair],
-    ['Кожа', personality.skin],
-  ];
-
-  const lines = traits
-    .filter(([, value]) => Boolean(value))
-    .map(([label, value]) => `**${label}:** ${value}`);
-
-  const description = personality.description?.trim();
-
-  if (description) {
-    lines.push('', description);
-  }
-
-  return lines.join('\n');
-}
-
-/**
  * Собирает заметки листа в markdown: каждая — разделом со своим заголовком.
  *
- * Текст заметки хранится в форме редактора сайта — строкой с разметкой
- * `{@glossary …}`; она разворачивается так же, как описания черт. Пустые
+ * Текст заметки хранится в форме редактора сайта — JSON-строкой блоков (у
+ * старых листов строкой с разметкой `{@glossary …}`); она разворачивается так
+ * же, как описания черт. Пустые
  * заметки пропускаются, заметка без заголовка получает «Заметка».
  *
  * @param sheet - лист персонажа
@@ -249,35 +213,15 @@ export function buildDescription(sheet: CharacterSheet): string {
 export function buildNotes(sheet: CharacterSheet): string {
   return (sheet.notes ?? [])
     .map((note) => {
-      const body = richTextToMarkdown(note.content ? [note.content] : []);
+      const body = storedMarkupToMarkdown(note.content);
       const title = note.title?.trim() || NOTE_TITLE_FALLBACK;
 
-      return body ? `### ${title}\n\n${body}` : '';
+      return body ? `## ${title}\n\n${body}` : '';
     })
     .filter((section) => section.length > 0)
     .join('\n\n');
 }
 
-/**
- * Собирает описание актёра из выбранных частей листа.
- *
- * @param sheet - лист персонажа
- * @param options - что переносить
- * @returns описание в markdown (пустая строка, если переносить нечего)
- */
-function buildActorDescription(
-  sheet: CharacterSheet,
-  options: ImportOptions,
-): string {
-  const notes = options.importNotes ? buildNotes(sheet) : '';
-
-  return [
-    options.importPersonality ? buildDescription(sheet) : '',
-    notes ? `## ${NOTES_HEADING}\n\n${notes}` : '',
-  ]
-    .filter((part) => part.length > 0)
-    .join('\n\n');
-}
 
 /**
  * Собирает характеристику для расчёта инициативы.
@@ -584,7 +528,7 @@ export function buildActorDraft(
   context: DraftContext = {},
 ): ActorDraft {
   const { ownerId = null, avatar, spellImport } = context;
-  const description = buildActorDescription(sheet, options);
+  const personality = options.importPersonality ? buildPersonality(sheet) : null;
   // Без итога переноса встроенную картинку в актёра не кладём: строка в сотни
   // килобайт раздула бы документ; неполный путь не открыть с адреса VTTG
   // (см. `import/avatar`).
@@ -599,16 +543,19 @@ export function buildActorDraft(
   const actor: CharacterActorInput = {
     name: options.name.trim() || sheet.name,
     ...(picture ? { avatar: picture } : {}),
-    ...(description ? { description } : {}),
     token: buildToken(sheet, picture),
     isPublic: options.isPublic,
     ...(options.assignOwner && ownerId ? { ownerIds: [ownerId] } : {}),
-    system: buildActorSystem(sheet),
+    system: {
+      ...buildActorSystem(sheet),
+      ...(personality ? { personality } : {}),
+    },
     features: options.importFeatures ? buildFeatures(sheet) : [],
     equipment: options.importInventory ? buildInventory(sheet) : [],
     spells: spellImport?.spells ?? [],
     activeEffects: buildActorEffects(sheet, options.importFeatures).effects,
-    notes: '',
+    // Вкладка «Заметки» листа системы показывает именно это поле.
+    notes: options.importNotes ? buildNotes(sheet) : '',
   };
 
   return {

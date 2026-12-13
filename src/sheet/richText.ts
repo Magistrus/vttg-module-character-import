@@ -13,6 +13,8 @@
  * @module sheet/richText
  */
 
+import { richNodeSchema } from './schema';
+
 /** Разметка сайта вида `{@tag текст|url:ключ}` (без вложенных фигурных скобок) */
 const SITE_TAG_REGEX = /\{@(\w+)([^{}]*)\}/g;
 
@@ -310,4 +312,66 @@ export function richTextToMarkdown(
     .map((block) => block.trim())
     .filter((block) => block.length > 0)
     .join('\n\n');
+}
+
+/**
+ * Переводит текст в хранимой форме редактора сайта в markdown.
+ *
+ * Заметку и описание личности редактор сайта хранит JSON-строкой массива
+ * блоков (`["текст {@b жирный}", { type: 'list', … }]`); у старых листов там
+ * обычная строка с разметкой. Правило — как у сайта: строку, похожую на JSON
+ * (`[` или `{`, но не `{@`), разворачиваем, а если из неё ничего не вышло —
+ * это обычный текст, случайно ставший валидным JSON («[15]»), и он остаётся.
+ *
+ * @param stored - значение поля с листа
+ * @returns текст markdown (пустая строка, если текста нет)
+ */
+export function storedMarkupToMarkdown(stored: string | undefined): string {
+  const trimmed = stored?.trim() ?? '';
+
+  if (!trimmed) {
+    return '';
+  }
+
+  const looksLikeJson =
+    (trimmed.startsWith('[') || trimmed.startsWith('{'))
+    && !trimmed.startsWith('{@');
+
+  if (looksLikeJson) {
+    const blocks = parseStoredBlocks(trimmed);
+
+    if (blocks && blocks.length === 0) {
+      return '';
+    }
+
+    const markdown = blocks ? richTextToMarkdown(blocks) : '';
+
+    if (markdown) {
+      return markdown;
+    }
+  }
+
+  return richTextToMarkdown([trimmed]);
+}
+
+/**
+ * Разбирает JSON-строку блоков редактора.
+ *
+ * @param source - строка, похожая на JSON
+ * @returns блоки (одиночный узел — массивом из одного) или null, если это не они
+ */
+function parseStoredBlocks(source: string): unknown[] | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    return null;
+  }
+
+  const blocks = richNodeSchema.array().safeParse(
+    Array.isArray(parsed) ? parsed : [parsed],
+  );
+
+  return blocks.success ? blocks.data : null;
 }

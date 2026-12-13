@@ -4,7 +4,7 @@ import type { VttgModuleApi } from '@/types/vttg';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildActorDraft } from '@/convert/actor';
-import { buildSheetLink } from '@/link/sheetLink';
+import { buildSheetLink, toNotesSource } from '@/link/sheetLink';
 import { parseSheetText } from '@/sheet/parse';
 import { createHostApi } from '@/testing/apiStub';
 
@@ -156,6 +156,55 @@ describe('обновление актёра с листа', () => {
     const [, patch] = update.mock.calls[0] as [string, Record<string, unknown>];
 
     expect(patch.system).toMatchObject({ hitPoints: { current: 30, max: 30, temp: 0 } });
+  });
+
+  it('поля системы, которых нет в сборке с листа, остаются как в мире', async () => {
+    const { api, update } = createApiStub();
+    const linked = worldActor();
+
+    linked.actor.system = { ...linked.actor.system, worldOnlyField: 'из VTTG' };
+
+    await runUpdate(api, linked, NEW_SHEET, SOURCE, { keepHitPoints: true });
+
+    const [, patch] = update.mock.calls[0] as [string, Record<string, unknown>];
+
+    expect(patch.system).toMatchObject({ worldOnlyField: 'из VTTG' });
+  });
+
+  it('заметки, не тронутые в VTTG, заменяет заметками с листа', async () => {
+    const { api, update, setData } = createApiStub();
+    const linked = worldActor();
+
+    linked.actor.notes = '## Старая\n\nс листа';
+    linked.link.notesSource = toNotesSource(linked.actor.notes);
+
+    await runUpdate(api, linked, NEW_SHEET, SOURCE, { keepHitPoints: true });
+
+    const [, patch] = update.mock.calls[0] as [string, Record<string, unknown>];
+    const [, , newLink] = setData.mock.calls[0] as [unknown, string, { notesSource: string }];
+
+    expect(patch).toHaveProperty('notes');
+    expect(newLink.notesSource).toBe(toNotesSource(String(patch.notes)));
+  });
+
+  it('заметки, изменённые в VTTG, оставляет и предупреждает', async () => {
+    const { api, update, setData } = createApiStub();
+    const linked = worldActor();
+
+    linked.link.notesSource = toNotesSource('## Старая\n\nс листа');
+    linked.actor.notes = '## Старая\n\nс листа\n\nДописано мастером';
+
+    const result = await runUpdate(api, linked, NEW_SHEET, SOURCE, { keepHitPoints: true });
+
+    const [, patch] = update.mock.calls[0] as [string, Record<string, unknown>];
+    const [, , newLink] = setData.mock.calls[0] as [unknown, string, { notesSource: string }];
+
+    expect(patch).not.toHaveProperty('notes');
+    expect(patch).not.toHaveProperty('description');
+    expect(newLink.notesSource).toBe(linked.link.notesSource);
+    expect(result.warnings).toContain(
+      'Заметки актёра изменены в VTTG — оставлены как есть, заметки с листа не перенесены.',
+    );
   });
 
   it('не скрывает отказ записи пометки', async () => {

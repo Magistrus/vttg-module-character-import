@@ -27,6 +27,7 @@ import {
   mergeOwnedCollection,
   OWNED_COLLECTIONS,
   toAvatarSource,
+  toNotesSource,
   writeSheetLink,
 } from '@/link/sheetLink';
 
@@ -58,6 +59,72 @@ export interface UpdateResult {
   spellCount: number;
   /** Что не поехало вместе с листом */
   warnings: string[];
+}
+
+/** Предупреждение: заметки правили в VTTG, и обновление их не тронуло */
+const NOTES_KEPT_WARNING =
+  'Заметки актёра изменены в VTTG — оставлены как есть, заметки с листа не перенесены.';
+
+/** Как обновление обходится с заметками актёра */
+interface NotesUpdate {
+  /** Новые заметки (`undefined` — не трогать) */
+  notes?: string;
+  /** Отпечаток заметок модуля для новой пометки */
+  notesSource: string | null;
+  /** Почему заметки с листа не перенесены */
+  warning?: string;
+}
+
+/**
+ * Решает, заменять ли заметки актёра заметками с листа.
+ *
+ * Заметки — одна строка, слить их по частям нельзя. Поэтому заменяются они,
+ * только если в VTTG их не трогали: пустые или те самые, что положил модуль
+ * (отпечаток из пометки). Дописанное в VTTG не затирается — тогда
+ * предупреждение, а пометка хранит прежний отпечаток, чтобы правка была видна
+ * и при следующем обновлении.
+ *
+ * @param linked - актёр в мире с пометкой
+ * @param fresh - заметки свежей сборки
+ * @param importNotes - переносить ли заметки
+ * @returns новые заметки, отпечаток для пометки и предупреждение
+ */
+function resolveNotes(
+  linked: LinkedActor,
+  fresh: string,
+  importNotes: boolean,
+): NotesUpdate {
+  const previous = linked.link.notesSource ?? null;
+
+  if (!importNotes) {
+    return { notesSource: previous };
+  }
+
+  const current = linked.actor.notes ?? '';
+
+  if (current === '' || toNotesSource(current) === previous) {
+    return { notes: fresh, notesSource: toNotesSource(fresh) };
+  }
+
+  return { notesSource: previous, warning: NOTES_KEPT_WARNING };
+}
+
+/**
+ * Системная часть свежей сборки поверх той, что в мире.
+ *
+ * `actors.update` заменяет `system` целиком, а сборка с листа несёт не все его
+ * поля: личности нет, если её не переносили, а поля, которые заводит сама
+ * система или игрок в VTTG, модулю неизвестны. Они остаются как в мире.
+ *
+ * @param fresh - системная часть свежей сборки
+ * @param current - системная часть актёра в мире
+ * @returns системная часть для обновления
+ */
+function withWorldSystem(
+  fresh: DndActorSystem,
+  current: Readonly<Record<string, unknown>>,
+): DndActorSystem {
+  return { ...current, ...fresh };
 }
 
 /**
@@ -170,23 +237,32 @@ export async function runUpdate(
     ...(draft.token?.vision ? { vision: draft.token.vision } : {}),
   };
 
+  const notesUpdate = resolveNotes(linked, draft.notes, importOptions.importNotes);
+
   actors.update(actor.id, {
     ...(draft.avatar ? { avatar: draft.avatar } : {}),
-    description: draft.description ?? '',
+    ...(notesUpdate.notes === undefined ? {} : { notes: notesUpdate.notes }),
     token,
     system: options.keepHitPoints
-      ? keepWorldHitPoints(draft.system, actor.system)
-      : draft.system,
+      ? keepWorldHitPoints(withWorldSystem(draft.system, actor.system), actor.system)
+      : withWorldSystem(draft.system, actor.system),
     ...collections,
   });
 
-  await writeSheetLink(api, actor.id, buildSheetLink(source, importOptions, draft));
+  await writeSheetLink(
+    api,
+    actor.id,
+    buildSheetLink(source, importOptions, draft, notesUpdate.notesSource),
+  );
 
   return {
     actorName: actor.name,
     featureCount: draft.features.length,
     itemCount: draft.equipment.length,
     spellCount: draft.spells.length,
-    warnings: avatar.warning ? [...warnings, avatar.warning] : warnings,
+    warnings: [avatar.warning, notesUpdate.warning].reduce<string[]>(
+      (collected, warning) => (warning ? [...collected, warning] : collected),
+      warnings,
+    ),
   };
 }

@@ -747,7 +747,7 @@
           v-model="options.importPersonality"
           type="checkbox"
         >
-        <span>Внешность и характер — в описание актёра</span>
+        <span>Личность — мировоззрение, внешность и описание</span>
       </label>
 
       <label
@@ -758,7 +758,7 @@
           v-model="options.importNotes"
           type="checkbox"
         >
-        <span>Заметки листа ({{ summary.noteCount }}) — в описание актёра</span>
+        <span>Заметки листа ({{ summary.noteCount }}) — во вкладку «Заметки»</span>
       </label>
 
       <label class="ci-check">

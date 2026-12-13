@@ -57,6 +57,9 @@ const sheetLinkSchema = z.object({
   importedAt: z.string(),
   // Отпечаток картинки листа: не изменилась — не перекладываем её в файлы мира.
   avatarSource: z.string().nullable(),
+  // Отпечаток заметок, которые модуль положил в актёра: совпадают с тем, что
+  // в мире, — их не правили в VTTG, и обновление может их заменить.
+  notesSource: z.string().nullable().optional(),
   options: linkOptionsSchema,
   owned: z.object({
     features: z.array(z.string()),
@@ -82,6 +85,7 @@ const worldActorSchema = z
     equipment: z.array(z.unknown()).optional(),
     spells: z.array(z.unknown()).optional(),
     activeEffects: z.array(z.unknown()).optional(),
+    notes: z.string().optional(),
   })
   .passthrough();
 
@@ -160,17 +164,29 @@ function collectIds(entries: ReadonlyArray<unknown>): string[] {
 }
 
 /**
+ * Отпечаток заметок актёра для пометки.
+ *
+ * @param notes - заметки актёра
+ * @returns отпечаток (у пустых заметок — тоже: пустые можно заменять)
+ */
+export function toNotesSource(notes: string | undefined): string {
+  return fingerprint(notes ?? '');
+}
+
+/**
  * Собирает пометку для актёра, которого модуль только что собрал.
  *
  * @param source - лист на сайте
  * @param options - настройки импорта
  * @param collections - коллекции собранного актёра
+ * @param notesSource - отпечаток заметок, которые модуль считает своими
  * @returns пометка
  */
 export function buildSheetLink(
   source: SheetSource,
   options: ImportOptions,
   collections: Readonly<Record<OwnedCollection, ReadonlyArray<unknown>>>,
+  notesSource: string | null = null,
 ): SheetLink {
   return {
     sheetId: source.sheetId,
@@ -178,6 +194,7 @@ export function buildSheetLink(
     updatedAt: source.updatedAt,
     importedAt: new Date().toISOString(),
     avatarSource: toAvatarSource(source.avatarUrl),
+    notesSource,
     options: {
       importFeatures: options.importFeatures,
       importInventory: options.importInventory,

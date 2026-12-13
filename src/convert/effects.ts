@@ -6,17 +6,16 @@
  * персонажа (наложенные вручную). Система хранит эффекты только у актёра и у
  * предметов, поэтому:
  *
- * - эффект «на себя» ложится на актёра с отметкой, от какого он умения;
- * - эффект «на цель» (Божественный канал, «Предупреждающая вспышка») система
- *   держит у предмета или заклинания, но не у умения — переносить его некуда,
- *   он попадает в предупреждения;
- * - изменения и флаги, которых система не знает (у сайта словарь шире:
- *   `sense.tremorsense`, `save.advantage.vsPoisoned`), отбрасываются и
- *   называются в предупреждениях; эффект, у которого после этого ничего не
- *   осталось, не переносится — пустой эффект на листе только сбивал бы с толку.
- *
- * Действия по использованию (`activation`, `triggers`, урон и спасбросок
- * наложения) система у эффекта актёра не исполняет — они не переносятся.
+ * - эффект умения ложится на актёра с отметкой, от какого он умения, — и «на
+ *   себя», и «на цель» («Исцеляющие руки», «Изгнание нежити»): цель система
+ *   выбирает при применении;
+ * - эффект сайта устроен так же, как эффект системы, поэтому его поля
+ *   применения — действие, вариант, свет, аура, урон, спасбросок наложения,
+ *   триггеры (`SYSTEM_EFFECT_FIELDS`) — переносятся как есть; эффект из одного
+ *   описания тоже переносится: система показывает его на листе с тумблером;
+ * - изменения, флаги и состояния, которых система не знает (у сайта словарь
+ *   шире: `sense.tremorsense`, `save.advantage.vsPoisoned`), отбрасываются и
+ *   называются в предупреждениях.
  *
  * Эффекты, которые лист хранит у предмета, уходят на предмет
  * ({@link buildItemSheetEffects}): там система держит и эффекты «на цель».
@@ -222,6 +221,50 @@ function isActorOrigin(
   return ACTOR_ORIGINS.some((origin) => origin === value);
 }
 
+/**
+ * Поля эффекта, которые лист несёт в форме эффекта системы и которые
+ * переносятся как есть. Поля состояния наложенного эффекта (кто наложил,
+ * оплата, текущая ступень, сохранённый бросок) сюда не входят: у эффекта с
+ * листа их нет, а чужое значение сбило бы систему.
+ */
+const SYSTEM_EFFECT_FIELDS = [
+  'activation',
+  'applyOnSuccess',
+  'applyOnSuccessOnly',
+  'applySave',
+  'areaChoice',
+  'areaTrigger',
+  'aura',
+  'castRule',
+  'charges',
+  'concentration',
+  'conditionImmunities',
+  'consumeOn',
+  'damageParts',
+  'durationFormula',
+  'escape',
+  'exhaustionLevel',
+  'landingCondition',
+  'light',
+  'magical',
+  'pay',
+  'recurringDamage',
+  'recurringSave',
+  'rollCondition',
+  'saveOverride',
+  'searchDc',
+  'stackable',
+  'stages',
+  'suppressConditions',
+  'tag',
+  'tagStacks',
+  'triggers',
+  'variant',
+] as const;
+
+/** Кому достаётся эффект, кроме носителя (носитель — без поля) */
+const OUTWARD_EFFECT_TARGETS = ['target', 'zone'] as const;
+
 /** Эффект на листе: поля, которые читает модуль */
 const sheetEffectSchema = z
   .object({
@@ -274,8 +317,6 @@ interface SheetEffectSource {
 interface EffectReport {
   /** Предупреждения об отдельных эффектах */
   warnings: string[];
-  /** Подписи эффектов «на цель» — о них одно общее предупреждение */
-  targetLabels: string[];
 }
 
 /** Итог переноса эффектов */
@@ -376,19 +417,18 @@ interface EffectPayload {
 
 /**
  * Отбирает из эффекта то, что система умеет применять: изменения, флаги и
- * состояние. Незнакомое называется в предупреждениях; эффект, у которого не
- * осталось ничего, не переносится.
+ * состояние. Незнакомое называется в предупреждениях.
  *
  * @param effect - эффект с листа
  * @param label - подпись эффекта для предупреждений
  * @param warnings - сюда складываются предупреждения
- * @returns содержимое эффекта или null, если переносить нечего
+ * @returns содержимое эффекта
  */
 function toEffectPayload(
   effect: SheetEffect,
   label: string,
   warnings: string[],
-): EffectPayload | null {
+): EffectPayload {
   const dropped: string[] = [];
   const changes = toChanges(effect.changes, dropped).slice(0, MAX_EFFECT_CHANGES);
 
@@ -407,15 +447,8 @@ function toEffectPayload(
       ? effect.conditionKey
       : undefined;
 
-  if (changes.length === 0 && flags.length === 0 && !conditionKey) {
-    warnings.push(
-      dropped.length > 0
-        ? `${label}: система не знает ${dropped.join(', ')} — эффект не перенесён.`
-        : `${label}: у эффекта нет изменений, которые система применяет, — `
-          + 'он не перенесён.',
-    );
-
-    return null;
+  if (effect.conditionKey && !conditionKey) {
+    dropped.push(`состояния ${effect.conditionKey}`);
   }
 
   if (dropped.length > 0) {
@@ -425,6 +458,33 @@ function toEffectPayload(
   }
 
   return { changes, flags, ...(conditionKey ? { conditionKey } : {}) };
+}
+
+/**
+ * Поля применения эффекта, которые переносятся как есть, и кому он достаётся.
+ *
+ * @param effect - эффект с листа
+ * @returns поля системы из `SYSTEM_EFFECT_FIELDS` и `effectTarget` (кроме
+ *   носителя — у него поля нет)
+ */
+function pickSystemFields(effect: SheetEffect): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+
+  for (const field of SYSTEM_EFFECT_FIELDS) {
+    if (effect[field] !== undefined) {
+      fields[field] = effect[field];
+    }
+  }
+
+  const outwardTarget = OUTWARD_EFFECT_TARGETS.find(
+    (target) => target === effect.effectTarget,
+  );
+
+  if (outwardTarget) {
+    fields.effectTarget = outwardTarget;
+  }
+
+  return fields;
 }
 
 /**
@@ -448,18 +508,7 @@ function toActorEffect(
 
   const effect = parsed.data;
   const label = describeEffect(effect, source.featureName);
-
-  if (effect.effectTarget === 'target') {
-    report.targetLabels.push(label);
-
-    return null;
-  }
-
   const payload = toEffectPayload(effect, label, report.warnings);
-
-  if (!payload) {
-    return null;
-  }
 
   const fallbackOrigin: DndActorActiveEffect['origin'] = source.featureId
     ? 'feature'
@@ -468,6 +517,7 @@ function toActorEffect(
   const origin = isActorOrigin(effect.origin) ? effect.origin : fallbackOrigin;
 
   return {
+    ...pickSystemFields(effect),
     id: effect.id ?? `sheet-effect-${index + 1}`,
     name: effect.name,
     description: effect.description ?? '',
@@ -493,13 +543,10 @@ export interface ItemEffectImportResult {
  * Переносит эффекты, которые лист хранит у самого предмета (у магических
  * предметов справочника и у своих предметов с эффектами).
  *
- * В отличие от эффектов умений, эффект «на цель» здесь переносится: система
- * держит его у предмета и накладывает на цель при попадании атакой. Эффект
- * «на себя» помечен `transfer: true` — система включает его носителю, пока
- * предмет надет.
- *
- * Сверх изменений, флагов, состояния и длительности (спасбросок наложения,
- * урон эффекта, аура) не переносится — так же, как у эффектов умений.
+ * Эффект «на цель» система накладывает на цель при применении предмета.
+ * Эффект «на себя» помечен `transfer: true` — система включает его носителю,
+ * пока предмет надет. Поля применения переносятся так же, как у эффектов
+ * умений.
  *
  * @param entries - эффекты предмета с листа
  * @param itemName - название предмета (для предупреждений)
@@ -528,14 +575,12 @@ export function buildItemSheetEffects(
         warnings,
       );
 
-      if (!payload) {
-        return [];
-      }
-
-      const isTargetEffect = effect.effectTarget === 'target';
+      const systemFields = pickSystemFields(effect);
+      const isTargetEffect = systemFields.effectTarget !== undefined;
 
       return [
         {
+          ...systemFields,
           id: `${itemId}-effect-${effect.id ?? index + 1}`,
           name: effect.name,
           description: effect.description ?? '',
@@ -545,7 +590,6 @@ export function buildItemSheetEffects(
           originId: itemId,
           transfer: !isTargetEffect,
           duration: toDuration(effect.duration),
-          ...(isTargetEffect ? { effectTarget: 'target' as const } : {}),
           ...payload,
         },
       ];
@@ -597,7 +641,7 @@ export function buildActorEffects(
     ...(sheet.activeEffects ?? []).map((entry): SheetEffectSource => ({ entry })),
   ];
 
-  const report: EffectReport = { warnings: [], targetLabels: [] };
+  const report: EffectReport = { warnings: [] };
 
   const effects = withUniqueIds(
     sources
@@ -605,14 +649,7 @@ export function buildActorEffects(
       .filter((effect): effect is DndActorActiveEffect => effect !== null),
   );
 
-  const { warnings, targetLabels } = report;
-
-  if (targetLabels.length > 0) {
-    warnings.push(
-      'Эффекты на цель не переносятся — система хранит их у предмета или '
-        + `заклинания, а не у умения; накладывайте их на сцене: ${targetLabels.join(', ')}.`,
-    );
-  }
+  const { warnings } = report;
 
   if (effects.length > MAX_ACTOR_EFFECTS) {
     warnings.push(
