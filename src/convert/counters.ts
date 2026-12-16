@@ -15,7 +15,7 @@ import { counterKeyFromId } from '@/sheet/counterKey';
  * @param resource - ресурс с листа
  * @returns ключ счётчика; если идентификатора нет — имя ресурса
  */
-export function resolveCounterKey(resource: SheetClassResource): string {
+function resolveCounterKey(resource: SheetClassResource): string {
   return (
     counterKeyFromId(resource.id ?? '') || resource.name || 'counter'
   );

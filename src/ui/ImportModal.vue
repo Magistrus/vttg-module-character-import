@@ -37,7 +37,6 @@
   import { findLinkedActors, isActorOutdated } from '@/link/sheetLink';
   import { readImportDefaults, saveImportDefaults } from '@/settings/importDefaults';
   import { summarizeSheet } from '@/sheet/parse';
-  import PushStatePanel from './PushStatePanel.vue';
   import {
     ACCOUNT_LOGIN_HINTS,
     ACCOUNT_UNSUPPORTED_MESSAGE,
@@ -148,16 +147,6 @@
 
   /** Обновляем актёра, а не создаём нового */
   const isUpdateMode = computed(() => updateTargetId.value !== null);
-
-  /** Актёр, выбранный для обновления, — его же состояние можно отправить на сайт */
-  const selectedTarget = computed(() =>
-    selectedLinkedActors.value.find((linked) => linked.actor.id === updateTargetId.value),
-  );
-
-  /** Лист выбранного актёра в списке: по нему видно, какой к листу доступ */
-  const selectedSheetEntry = computed(() =>
-    siteSheets.value.find((entry) => entry.id === siteSheet.value?.id),
-  );
 
   /** Можно ли брать листы с сайта */
   const isAccountReady = computed(() => accountStatus.value?.state === 'ready');
@@ -346,23 +335,6 @@
       loadError.value = toErrorMessage(error, 'Не удалось загрузить лист');
     } finally {
       loadingSheetId.value = null;
-    }
-  }
-
-  /**
-   * Перечитывает лист с сайта после отправки: у него новая версия и новые
-   * значения, сравнение должно идти уже с ними.
-   */
-  async function reloadSelectedSheet(): Promise<void> {
-    const sheetId = siteSheet.value?.id;
-
-    refreshLinkedActors();
-    await loadSheetList();
-
-    const entry = siteSheets.value.find((candidate) => candidate.id === sheetId);
-
-    if (entry) {
-      await selectSheet(entry);
     }
   }
 
@@ -717,17 +689,6 @@
       <UCheckbox
         v-model="keepHitPoints"
         label="Оставить текущие хиты из VTTG"
-      />
-
-      <PushStatePanel
-        v-if="account && selectedTarget && siteSheet && selectedSheetEntry"
-        :key="`${selectedTarget.actor.id}:${siteSheet.version}`"
-        :api="api"
-        :account="account"
-        :target="selectedTarget"
-        :site-sheet="siteSheet"
-        :access="selectedSheetEntry.access"
-        @pushed="reloadSelectedSheet"
       />
     </div>
 
