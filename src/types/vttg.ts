@@ -150,8 +150,55 @@ export interface VttgAccountApi {
   listCharacterSheets: () => Promise<unknown>;
   /** Лист для импорта (`GET /api/v2/vttg/character-sheets/{id}`) */
   getCharacterSheet: (sheetId: string) => Promise<unknown>;
+  /**
+   * Пишет состояние персонажа на лист
+   * (`PATCH /api/v2/vttg/character-sheets/{id}/state`). Необязателен: в
+   * приложении без него отправка на сайт недоступна, импорт работает.
+   */
+  updateCharacterSheetState?: (
+    sheetId: string,
+    state: SheetStateUpdate,
+  ) => Promise<unknown>;
   /** Подсказывает пользователю, как войти, — по текущему состоянию входа */
   requestLogin: () => void;
+}
+
+/** Монеты листа по названиям сайта */
+export interface SheetCurrencyUpdate {
+  /** Медь */
+  copper: number;
+  /** Серебро */
+  silver: number;
+  /** Электрум */
+  electrum: number;
+  /** Золото */
+  gold: number;
+  /** Платина */
+  platinum: number;
+}
+
+/**
+ * Состояние персонажа для записи на лист — тело
+ * `api.account.updateCharacterSheetState`. Не присланное поле на листе не
+ * меняется.
+ */
+export interface SheetStateUpdate {
+  /** Версия листа, с которой сравнивали состояние */
+  version: number;
+  /** Текущие и временные хиты */
+  hitPoints?: { current: number; temporary: number };
+  /** Опыт */
+  experience?: number;
+  /** Вдохновение */
+  inspiration?: boolean;
+  /** Монеты */
+  currency?: SheetCurrencyUpdate;
+  /** Потраченные ячейки — заменяют список листа целиком */
+  spellSlots?: Array<{ level: number; used: number; kind: 'standard' | 'pact' }>;
+  /** Оставшиеся кости хитов по размеру кости */
+  hitDice?: Array<{ die: number; current: number }>;
+  /** Текущие заряды ресурсов по id ресурса на листе */
+  classResources?: Array<{ id: string; current: number }>;
 }
 
 /** Значение настройки, объявленной в module.json */
