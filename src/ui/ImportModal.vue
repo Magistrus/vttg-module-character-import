@@ -56,6 +56,9 @@
   /** Событие хоста: вход в аккаунт TTG Club изменился */
   const ACCOUNT_CHANGED_HOOK = 'account:changed';
 
+  /** Выбор «создать нового актёра» в списке «обновить» (id актёра таким не бывает) */
+  const NEW_ACTOR_CHOICE = 'new-actor';
+
   /** Секция аккаунта хоста; null — приложение её не даёт */
   const account = getAccountApi(props.api);
 
@@ -346,14 +349,35 @@
     refreshLinkedActors();
   }
 
-  /**
-   * Выбирает, что сделать с листом: обновить актёра или создать нового.
-   *
-   * @param actorId - актёр, которого обновить; null — создать нового
-   */
-  function selectUpdateTarget(actorId: string | null): void {
-    updateTargetId.value = actorId;
-  }
+  /** Варианты «что сделать с листом»: обновить одного из актёров или создать нового */
+  const updateTargetItems = computed(() => [
+    ...selectedLinkedActors.value.map((linked) => ({
+      value: linked.actor.id,
+      label: describeLinkedActor(linked),
+    })),
+    { value: NEW_ACTOR_CHOICE, label: 'Создать ещё одного актёра' },
+  ]);
+
+  /** Выбор в `URadioGroup`: id актёра или `NEW_ACTOR_CHOICE` */
+  const updateTargetChoice = computed({
+    get: (): string => updateTargetId.value ?? NEW_ACTOR_CHOICE,
+    set: (choice: string) => {
+      updateTargetId.value = choice === NEW_ACTOR_CHOICE ? null : choice;
+    },
+  });
+
+  /** Кнопки под подсказкой о входе: войти (если хост умеет) и проверить снова */
+  const loginActions = computed(() => [
+    ...(canRequestLogin.value
+      ? [{ label: 'Войти', color: 'primary' as const, onClick: requestLogin }]
+      : []),
+    {
+      label: 'Проверить снова',
+      color: 'neutral' as const,
+      variant: 'outline' as const,
+      onClick: refreshAccount,
+    },
+  ]);
 
   onMounted(async () => {
     accountHookId =
@@ -470,84 +494,66 @@
 
 <template>
   <div class="ci-root">
-    <p
+    <UAlert
       v-if="!isHostSupported"
-      class="ci-alert ci-alert--error"
-    >
-      {{ HOST_TOO_OLD_MESSAGE }}
-    </p>
+      color="error"
+      variant="subtle"
+      :description="HOST_TOO_OLD_MESSAGE"
+    />
 
-    <p
+    <UAlert
       v-if="!isSystemMatching"
-      class="ci-alert ci-alert--warning"
-    >
-      Лист собран для системы «{{ TARGET_SYSTEM_ID }}», а мир запущен на другой.
-      Импортированный персонаж может открыться неполным.
-    </p>
+      color="warning"
+      variant="subtle"
+      :description="`Лист собран для системы «${TARGET_SYSTEM_ID}», а мир запущен на другой. Импортированный персонаж может открыться неполным.`"
+    />
 
-    <p
+    <UAlert
       v-if="!account"
-      class="ci-alert ci-alert--error"
-    >
-      {{ ACCOUNT_UNSUPPORTED_MESSAGE }}
-    </p>
+      color="error"
+      variant="subtle"
+      :description="ACCOUNT_UNSUPPORTED_MESSAGE"
+    />
 
     <!-- Вход в аккаунт -->
-    <div
+    <UAlert
       v-else-if="loginHint"
-      class="ci-alert ci-alert--warning"
-    >
-      <p>{{ loginHint }}</p>
+      color="warning"
+      variant="subtle"
+      orientation="vertical"
+      :description="loginHint"
+      :actions="loginActions"
+    />
 
-      <div class="ci-actions ci-actions--start">
-        <button
-          v-if="canRequestLogin"
-          class="ci-button ci-button--primary"
-          type="button"
-          @click="requestLogin"
-        >
-          Войти
-        </button>
-
-        <button
-          class="ci-button"
-          type="button"
-          @click="refreshAccount"
-        >
-          Проверить снова
-        </button>
-      </div>
-    </div>
-
-    <p
+    <UAlert
       v-if="isAccountReady && !summary && outdatedCount > 0"
-      class="ci-alert ci-alert--warning"
-    >
-      Листы, изменившиеся на сайте после импорта: {{ outdatedCount }}. Выберите
-      лист, чтобы обновить его персонажа в мире.
-    </p>
+      color="warning"
+      variant="subtle"
+      :description="`Листы, изменившиеся на сайте после импорта: ${outdatedCount}. Выберите лист, чтобы обновить его персонажа в мире.`"
+    />
 
-    <!-- Листы с сайта -->
+    <!-- Листы с сайта: показываются и под подсказкой об изменившихся листах -->
     <div
-      v-else-if="isAccountReady && !summary"
+      v-if="isAccountReady && !summary"
       class="ci-sheets"
     >
-      <p class="ci-sheets__hint">
+      <p class="ci-hint">
         Листы персонажа аккаунта {{ accountStatus?.account }} на TTG Club — свои
         и присланные вам ссылкой «поделиться» (сохраните такой лист у себя на
         сайте). Выберите, кого импортировать.
       </p>
 
-      <p
+      <div
         v-if="isLoadingSheets"
-        class="ci-sheets__hint"
+        class="ci-loading"
       >
-        Загружаем листы…
-      </p>
+        <USpinner size="sm" />
+        <span class="ci-hint">Загружаем листы…</span>
+      </div>
 
       <p
         v-else-if="siteSheets.length === 0 && !loadError"
-        class="ci-sheets__hint"
+        class="ci-hint"
       >
         На сайте у вас ещё нет ни своих, ни присланных листов персонажа.
       </p>
@@ -556,40 +562,43 @@
         v-for="group in sheetGroups"
         :key="group.key"
       >
-        <p class="ci-sheets__group">
+        <p class="ci-group">
           {{ group.title }}
         </p>
 
-        <button
+        <UButton
           v-for="entry in group.sheets"
           :key="entry.id"
+          color="neutral"
+          variant="soft"
+          block
           class="ci-sheet"
-          type="button"
+          :loading="loadingSheetId === entry.id"
           :disabled="loadingSheetId !== null"
-          @click="selectSheet(entry)"
+          @click.left.exact.prevent="selectSheet(entry)"
         >
-          <span class="ci-sheet__name">{{ entry.name }}</span>
+          <span class="ci-sheet__body">
+            <span class="ci-sheet__name">{{ entry.name }}</span>
 
-          <span class="ci-sheet__meta">
-            {{ loadingSheetId === entry.id ? 'Загружаем…' : describeSheet(entry) }}
-          </span>
+            <span class="ci-sheet__meta">{{ describeSheet(entry) }}</span>
 
-          <span
-            v-if="describeWorldState(entry)"
-            class="ci-sheet__world"
-          >
-            {{ describeWorldState(entry) }}
+            <span
+              v-if="describeWorldState(entry)"
+              class="ci-sheet__world"
+            >
+              {{ describeWorldState(entry) }}
+            </span>
           </span>
-        </button>
+        </UButton>
       </template>
     </div>
 
-    <p
+    <UAlert
       v-if="loadError"
-      class="ci-alert ci-alert--error"
-    >
-      {{ loadError }}
-    </p>
+      color="error"
+      variant="subtle"
+      :description="loadError"
+    />
 
     <!-- Сводка по листу -->
     <div
@@ -599,13 +608,14 @@
       <div class="ci-summary__row">
         <span class="ci-summary__key">Лист</span>
 
-        <button
-          class="ci-link"
-          type="button"
-          @click="backToList"
-        >
-          к списку листов
-        </button>
+        <UButton
+          color="primary"
+          variant="link"
+          size="sm"
+          icon="tabler:arrow-left"
+          label="к списку листов"
+          @click.left.exact.prevent="backToList"
+        />
       </div>
 
       <div class="ci-summary__row">
@@ -657,57 +667,29 @@
     </div>
 
     <!-- Актёр с этого листа уже в мире -->
-    <div
+    <URadioGroup
       v-if="summary && selectedLinkedActors.length > 0"
-      class="ci-form"
-    >
-      <p class="ci-sheets__group">
-        Этот лист уже импортирован
-      </p>
-
-      <label
-        v-for="linked in selectedLinkedActors"
-        :key="linked.actor.id"
-        class="ci-check"
-      >
-        <input
-          type="radio"
-          name="ci-update-target"
-          :checked="updateTargetId === linked.actor.id"
-          @change="selectUpdateTarget(linked.actor.id)"
-        >
-        <span>{{ describeLinkedActor(linked) }}</span>
-      </label>
-
-      <label class="ci-check">
-        <input
-          type="radio"
-          name="ci-update-target"
-          :checked="updateTargetId === null"
-          @change="selectUpdateTarget(null)"
-        >
-        <span>Создать ещё одного актёра</span>
-      </label>
-    </div>
+      v-model="updateTargetChoice"
+      legend="Этот лист уже импортирован"
+      :items="updateTargetItems"
+    />
 
     <!-- Настройки обновления -->
     <div
       v-if="summary && isUpdateMode"
       class="ci-form"
     >
-      <p class="ci-sheets__hint">
+      <p class="ci-hint">
         Черты, предметы, заклинания и эффекты с листа заменятся свежими, а
-        добавленное в VTTG останется. Имя, владельцы, видимость, заметки и вид
-        фишки не меняются; настройки переноса — те же, что при импорте.
+        добавленное в VTTG останется. Заметки заменятся, только если их не
+        правили в VTTG. Имя, владельцы, видимость и вид фишки не меняются;
+        настройки переноса — те же, что при импорте.
       </p>
 
-      <label class="ci-check">
-        <input
-          v-model="keepHitPoints"
-          type="checkbox"
-        >
-        <span>Оставить текущие хиты из VTTG</span>
-      </label>
+      <UCheckbox
+        v-model="keepHitPoints"
+        label="Оставить текущие хиты из VTTG"
+      />
     </div>
 
     <!-- Настройки импорта -->
@@ -715,148 +697,137 @@
       v-if="summary && !isUpdateMode"
       class="ci-form"
     >
-      <label class="ci-field">
-        <span class="ci-field__label">Имя актёра</span>
-
-        <input
+      <UFormField label="Имя актёра">
+        <UInput
           v-model="options.name"
-          class="ci-input"
-          type="text"
           placeholder="Имя персонажа"
-        >
-      </label>
+          class="ci-full-width"
+        />
+      </UFormField>
 
-      <label class="ci-check">
-        <input
-          v-model="options.importFeatures"
-          type="checkbox"
-        >
-        <span>Черты и умения ({{ summary.featureCount }})</span>
-      </label>
+      <UCheckbox
+        v-model="options.importFeatures"
+        :label="`Черты и умения (${summary.featureCount})`"
+      />
 
-      <label class="ci-check">
-        <input
-          v-model="options.importInventory"
-          type="checkbox"
-        >
-        <span>Инвентарь ({{ summary.itemCount }})</span>
-      </label>
+      <UCheckbox
+        v-model="options.importInventory"
+        :label="`Инвентарь (${summary.itemCount})`"
+      />
 
-      <label class="ci-check">
-        <input
-          v-model="options.importPersonality"
-          type="checkbox"
-        >
-        <span>Личность — мировоззрение, внешность и описание</span>
-      </label>
+      <UCheckbox
+        v-model="options.importPersonality"
+        label="Личность — мировоззрение, внешность и описание"
+      />
 
-      <label
+      <UCheckbox
         v-if="summary.noteCount > 0"
-        class="ci-check"
-      >
-        <input
-          v-model="options.importNotes"
-          type="checkbox"
-        >
-        <span>Заметки листа ({{ summary.noteCount }}) — во вкладку «Заметки»</span>
-      </label>
+        v-model="options.importNotes"
+        :label="`Заметки листа (${summary.noteCount}) — во вкладку «Заметки»`"
+      />
 
-      <label class="ci-check">
-        <input
-          v-model="options.assignOwner"
-          type="checkbox"
-        >
-        <span>Сделать меня владельцем персонажа</span>
-      </label>
+      <UCheckbox
+        v-model="options.assignOwner"
+        label="Сделать меня владельцем персонажа"
+      />
 
-      <label class="ci-check">
-        <input
-          v-model="options.isPublic"
-          type="checkbox"
-        >
-        <span>Виден остальным игрокам</span>
-      </label>
+      <UCheckbox
+        v-model="options.isPublic"
+        label="Виден остальным игрокам"
+      />
     </div>
 
     <!-- Что не поедет -->
-    <div
+    <UAlert
       v-if="warnings.length > 0"
-      class="ci-alert ci-alert--info"
+      color="info"
+      variant="subtle"
+      title="Перенесётся не всё:"
     >
-      <p class="ci-alert__title">Перенесётся не всё:</p>
+      <template #description>
+        <ul class="ci-list">
+          <li
+            v-for="warning in warnings"
+            :key="warning"
+          >
+            {{ warning }}
+          </li>
+        </ul>
+      </template>
+    </UAlert>
 
-      <ul class="ci-list">
-        <li
-          v-for="warning in warnings"
-          :key="warning"
-        >
-          {{ warning }}
-        </li>
-      </ul>
-    </div>
-
-    <p
+    <UAlert
       v-if="importError"
-      class="ci-alert ci-alert--error"
-    >
-      {{ importError }}
-    </p>
+      color="error"
+      variant="subtle"
+      :description="importError"
+    />
 
-    <div
+    <UAlert
       v-if="result"
-      class="ci-alert ci-alert--success"
+      color="success"
+      variant="subtle"
+      :title="`Персонаж «${result.actorName}» создан`"
     >
-      Персонаж «{{ result.actorName }}» создан: черт — {{ result.featureCount }},
-      предметов — {{ result.itemCount }}, заклинаний — {{ result.spellCount }}.
-      Он уже в списке персонажей мира.
+      <template #description>
+        Черт — {{ result.featureCount }}, предметов — {{ result.itemCount }},
+        заклинаний — {{ result.spellCount }}. Он уже в списке персонажей мира.
 
-      <ul
-        v-if="result.warnings.length > 0"
-        class="ci-list"
-      >
-        <li
-          v-for="warning in result.warnings"
-          :key="warning"
+        <ul
+          v-if="result.warnings.length > 0"
+          class="ci-list"
         >
-          {{ warning }}
-        </li>
-      </ul>
-    </div>
+          <li
+            v-for="warning in result.warnings"
+            :key="warning"
+          >
+            {{ warning }}
+          </li>
+        </ul>
+      </template>
+    </UAlert>
 
-    <div
+    <UAlert
       v-if="updateResult"
-      class="ci-alert ci-alert--success"
+      color="success"
+      variant="subtle"
+      :title="`Персонаж «${updateResult.actorName}» обновлён`"
     >
-      Персонаж «{{ updateResult.actorName }}» обновлён: черт — {{ updateResult.featureCount }},
-      предметов — {{ updateResult.itemCount }}, заклинаний — {{ updateResult.spellCount }}.
+      <template #description>
+        Черт — {{ updateResult.featureCount }}, предметов — {{ updateResult.itemCount }},
+        заклинаний — {{ updateResult.spellCount }}.
 
-      <ul
-        v-if="updateResult.warnings.length > 0"
-        class="ci-list"
-      >
-        <li
-          v-for="warning in updateResult.warnings"
-          :key="warning"
+        <ul
+          v-if="updateResult.warnings.length > 0"
+          class="ci-list"
         >
-          {{ warning }}
-        </li>
-      </ul>
-    </div>
+          <li
+            v-for="warning in updateResult.warnings"
+            :key="warning"
+          >
+            {{ warning }}
+          </li>
+        </ul>
+      </template>
+    </UAlert>
 
     <div class="ci-actions">
-      <button
-        class="ci-button ci-button--primary"
-        type="button"
+      <UButton
+        color="primary"
+        :label="submitLabel"
+        :loading="isImporting"
         :disabled="!canImport"
-        @click="startImport"
-      >
-        {{ submitLabel }}
-      </button>
+        @click.left.exact.prevent="startImport"
+      />
     </div>
   </div>
 </template>
 
 <style scoped>
+  /*
+   * Только раскладка: кнопки, поля, флажки и плашки — компоненты UI-набора
+   * приложения (`UButton`, `UCheckbox`, `UAlert`…), они берут вид у темы.
+   */
   .ci-root {
     display: flex;
     flex-direction: column;
@@ -864,7 +835,6 @@
     min-width: 420px;
     max-width: 560px;
     font-size: 14px;
-    color: var(--ui-text, #e5e7eb);
   }
 
   .ci-sheets {
@@ -875,63 +845,52 @@
     overflow-y: auto;
   }
 
-  .ci-sheets__hint {
+  .ci-hint {
     font-size: 12px;
-    color: var(--ui-text-muted, #a1a1aa);
+    color: var(--ui-text-muted);
   }
 
-  .ci-sheets__group {
+  .ci-loading {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .ci-group {
     margin-top: 4px;
     font-size: 11px;
     font-weight: 600;
-    color: var(--ui-text-muted, #a1a1aa);
+    color: var(--ui-text-muted);
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
 
   .ci-sheet {
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .ci-sheet__body {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 10px 12px;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-    background-color: var(--ui-bg-elevated, rgb(255 255 255 / 4%));
-    border: 1px solid transparent;
-    border-radius: 10px;
-    transition: border-color 0.15s ease;
-  }
-
-  .ci-sheet:hover:not(:disabled) {
-    border-color: var(--ui-primary, #3b82f6);
-  }
-
-  .ci-sheet:disabled {
-    cursor: wait;
-    opacity: 0.6;
+    min-width: 0;
   }
 
   .ci-sheet__name {
     font-weight: 600;
   }
 
-  .ci-sheet__world {
-    font-size: 12px;
-    color: var(--ui-primary, #3b82f6);
-  }
-
   .ci-sheet__meta {
     font-size: 12px;
-    color: var(--ui-text-muted, #a1a1aa);
+    font-weight: 400;
+    color: var(--ui-text-muted);
   }
 
-  .ci-link {
-    padding: 0;
-    color: var(--ui-primary, #3b82f6);
-    cursor: pointer;
-    background: none;
-    border: none;
+  .ci-sheet__world {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ui-primary);
   }
 
   .ci-summary {
@@ -939,7 +898,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 12px;
-    background-color: var(--ui-bg-elevated, rgb(255 255 255 / 4%));
+    background-color: var(--ui-bg-elevated);
     border-radius: 10px;
   }
 
@@ -951,7 +910,7 @@
   }
 
   .ci-summary__key {
-    color: var(--ui-text-muted, #a1a1aa);
+    color: var(--ui-text-muted);
     white-space: nowrap;
   }
 
@@ -965,41 +924,8 @@
     gap: 10px;
   }
 
-  .ci-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .ci-field__label {
-    font-size: 12px;
-    color: var(--ui-text-muted, #a1a1aa);
-  }
-
-  .ci-input {
-    padding: 6px 10px;
-    color: inherit;
-    background-color: var(--ui-bg, rgb(0 0 0 / 20%));
-    border: 1px solid var(--ui-border-accented, #52525b);
-    border-radius: 8px;
-  }
-
-  .ci-check {
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    cursor: pointer;
-  }
-
-  .ci-alert {
-    padding: 8px 10px;
-    font-size: 13px;
-    border-radius: 8px;
-  }
-
-  .ci-alert__title {
-    margin-bottom: 4px;
-    font-weight: 600;
+  .ci-full-width {
+    width: 100%;
   }
 
   .ci-list {
@@ -1007,57 +933,12 @@
     flex-direction: column;
     gap: 4px;
     padding-left: 18px;
+    margin-top: 4px;
     list-style: disc;
-  }
-
-  .ci-alert--error {
-    color: #fecaca;
-    background-color: rgb(239 68 68 / 15%);
-  }
-
-  .ci-alert--warning {
-    color: #fde68a;
-    background-color: rgb(245 158 11 / 15%);
-  }
-
-  .ci-alert--info {
-    color: #bfdbfe;
-    background-color: rgb(59 130 246 / 15%);
-  }
-
-  .ci-alert--success {
-    color: #bbf7d0;
-    background-color: rgb(34 197 94 / 15%);
   }
 
   .ci-actions {
     display: flex;
-    gap: 8px;
     justify-content: flex-end;
-  }
-
-  .ci-actions--start {
-    justify-content: flex-start;
-    margin-top: 8px;
-  }
-
-  .ci-button {
-    padding: 7px 16px;
-    font-weight: 600;
-    color: inherit;
-    cursor: pointer;
-    background-color: var(--ui-bg-elevated, rgb(255 255 255 / 8%));
-    border: none;
-    border-radius: 8px;
-  }
-
-  .ci-button--primary {
-    color: #fff;
-    background-color: var(--ui-primary, #3b82f6);
-  }
-
-  .ci-button:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
   }
 </style>
