@@ -86,14 +86,30 @@ const SLUG_SOURCE_SUFFIX_REGEX = /-[a-z0-9]+$/i;
  * @param label - название с листа
  * @returns строка в нижнем регистре, с «е» вместо «ё» и одиночными пробелами
  */
-function normalizeLabel(label: string): string {
+export function normalizeLabel(label: string): string {
   return label.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
 }
 
+/**
+ * Другие названия видов оружия на сайте: каталог владений листа зовёт боевой
+ * клевец «Боевой киркой».
+ */
+const WEAPON_NAME_ALIASES: ReadonlyArray<[string, string]> = [
+  ['боевая кирка', 'war-pick'],
+];
+
 /** Базовые типы по нормализованному названию */
-const BASE_TYPE_BY_NAME: ReadonlyMap<string, WeaponBaseType> = new Map(
-  WEAPON_BASE_TYPES.map((baseType) => [normalizeLabel(baseType.name), baseType]),
-);
+const BASE_TYPE_BY_NAME: ReadonlyMap<string, WeaponBaseType> = new Map([
+  ...WEAPON_BASE_TYPES.map((baseType): [string, WeaponBaseType] => [
+    normalizeLabel(baseType.name),
+    baseType,
+  ]),
+  ...WEAPON_NAME_ALIASES.flatMap(([alias, key]): Array<[string, WeaponBaseType]> => {
+    const baseType = WEAPON_BASE_TYPES.find((entry) => entry.key === key);
+
+    return baseType ? [[alias, baseType]] : [];
+  }),
+]);
 
 /** Базовые типы по ключу */
 const BASE_TYPE_BY_KEY: ReadonlyMap<string, WeaponBaseType> = new Map(
