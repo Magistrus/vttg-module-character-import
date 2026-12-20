@@ -150,7 +150,10 @@ describe.skipIf(!hasLocalSheet)('buildActorDraft — системные данн
       'constitution',
     ]);
 
-    expect(system.proficiencies.armor).toContain('Вся тяжёлая броня');
+    // Доспехи — ключами видов системы: «Вся тяжёлая броня» развёрнута.
+    expect(system.proficiencies.armor).toEqual(
+      expect.arrayContaining(['ring-mail', 'chain-mail', 'splint', 'plate']),
+    );
     // Оружие — ключами системы: «Всё простое/воинское оружие» развёрнуто.
     expect(system.proficiencies.weapons).toContain('greatsword');
     expect(system.proficiencies.weapons).toContain('dagger');
