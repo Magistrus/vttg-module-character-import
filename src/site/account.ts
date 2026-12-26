@@ -1,9 +1,9 @@
 /**
- * Листы персонажа с сайта TTG Club — через аккаунт, в который пользователь
- * вошёл в VTTG.
+ * Листы персонажа с сайта TTG Club.
  *
- * Модуль сам на сайт не ходит и токена не видит: запросы делает сервер мира
- * (`api.account`) от имени того, кто открыл мир. Ответы сайта (`/api/v2/vttg/
+ * Источников два, методы у них одинаковые. Мастеру, вошедшему в аккаунт в
+ * панели VTTG, листы запрашивает сервер мира (`api.account`): токена модуль не
+ * видит. Остальные входят на сайт из мастера импорта (`site/siteLogin`). Ответы сайта (`/api/v2/vttg/
  * character-sheets`) разбираются здесь схемами: всё, что пришло извне, —
  * `unknown`, пока его не проверили.
  *
@@ -27,6 +27,12 @@ import type {
 import { z } from 'zod';
 
 import { parseSheetData } from '@/sheet/parse';
+
+/** Откуда берутся листы: аккаунт хоста или вход из модуля */
+export type SiteSheetSource = Pick<
+  VttgAccountApi,
+  'listCharacterSheets' | 'getCharacterSheet'
+>;
 
 /** Что сказать, если в приложении нет секции аккаунта */
 export const ACCOUNT_UNSUPPORTED_MESSAGE =
@@ -129,12 +135,12 @@ export async function readAccountStatus(
  * Свои листы персонажа на сайте. Запись, которая не похожа на лист,
  * пропускается — одна странная запись не прячет остальные.
  *
- * @param account - секция аккаунта
+ * @param account - источник листов
  * @returns листы, новые первыми
  * @throws Error если сайт не ответил списком
  */
 export async function listSiteSheets(
-  account: VttgAccountApi,
+  account: SiteSheetSource,
 ): Promise<SiteSheetSummary[]> {
   const response = await account.listCharacterSheets();
 
@@ -152,13 +158,13 @@ export async function listSiteSheets(
 /**
  * Загружает лист для импорта.
  *
- * @param account - секция аккаунта
+ * @param account - источник листов
  * @param sheetId - id листа на сайте
  * @returns разобранный лист
  * @throws Error если ответ сайта не похож на лист
  */
 export async function loadSiteSheet(
-  account: VttgAccountApi,
+  account: SiteSheetSource,
   sheetId: string,
 ): Promise<SiteSheet> {
   const parsed = siteSheetSchema.safeParse(
@@ -210,14 +216,15 @@ export const ACCOUNT_LOGIN_HINTS: Readonly<
   Record<Exclude<VttgAccountState, 'ready'>, string>
 > = {
   'no-account':
-    'Вы вошли в мир без аккаунта TTG Club. Войдите в мир через аккаунт — '
-    + 'модуль возьмёт ваши листы персонажа с сайта.',
+    'Войдите в TTG Club, чтобы взять ваши листы персонажа с сайта. Пароль '
+    + 'вводится только на сайте, мир получит доступ лишь на чтение листов.',
   'no-token':
     'Вход в аккаунт TTG Club устарел. Откройте панель управления VTTG — вход '
-    + 'обновится сам, — и проверьте снова.',
+    + 'обновится сам, — и проверьте снова. Или войдите в TTG Club отсюда.',
   'via-site':
-    'Вы вошли в мир через сайт TTG Club: такой вход не даёт миру доступ к вашим '
-    + 'листам. Войдите в мир из своей панели управления VTTG.',
+    'Вход в мир через сайт не открывает ваши листы персонажа. Разрешите их '
+    + 'прочитать: откроется сайт, вернётесь сюда сами. Изменить листы мир не '
+    + 'сможет.',
   disabled:
     'Вход через аккаунт TTG Club на этой установке выключен — листы с сайта '
     + 'взять нечем.',

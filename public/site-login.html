@@ -1,0 +1,42 @@
+<!doctype html>
+<!--
+  Сюда сайт TTG Club возвращает игрока после входа из мастера импорта.
+  Страничка раздаётся по адресу мира, поэтому может передать справку вкладке с
+  игрой. Имя канала синхронно с src/site/siteLogin.ts, путь — с сайтом.
+-->
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Вход в TTG Club</title>
+    <style>
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        margin: 0;
+        padding: 16px;
+        box-sizing: border-box;
+        font: 16px/1.5 system-ui, sans-serif;
+        color: #e5e7eb;
+        text-align: center;
+        background: #16181d;
+      }
+    </style>
+  </head>
+  <body>
+    <p>Готово. Закройте это окно и вернитесь во вкладку с игрой.</p>
+    <script>
+      const fragment = location.hash.slice(1);
+
+      // Справка не должна остаться в истории браузера.
+      history.replaceState(null, '', location.pathname);
+
+      if (fragment) {
+        new BroadcastChannel('character-import:site-login').postMessage(fragment);
+        // Не всякий браузер разрешит — тогда игрок прочтёт подсказку выше.
+        setTimeout(() => window.close(), 300);
+      }
+    </script>
+  </body>
+</html>

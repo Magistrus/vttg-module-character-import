@@ -8,7 +8,8 @@
    * обновить актёра вместо создания второго.
    *
    * Лист берётся с сайта через аккаунт, в который пользователь вошёл в VTTG
-   * (`api.account`); не вошёл — мастер объясняет, как войти.
+   * (`api.account`), а если сервер мира на сайт сходить не может — через вход
+   * из самого мастера (`site/siteLogin`).
    *
    * Окно рисуется внутри `UDraggableModal` хоста, поэтому здесь только
    * содержимое: ни заголовка, ни кнопки закрытия.
@@ -20,7 +21,8 @@
   import type { LinkedActor, SheetSource } from '@/link/sheetLink';
   import type { SheetSummary } from '@/sheet/parse';
   import type { CharacterSheet } from '@/sheet/schema';
-  import type { SiteSheet, SiteSheetSummary } from '@/site/account';
+  import type { SiteSheet, SiteSheetSource, SiteSheetSummary } from '@/site/account';
+  import type { PendingSiteLogin, SiteLogin } from '@/site/siteLogin';
   import type { VttgAccountStatus, VttgModuleApi } from '@/types/vttg';
 
   import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
@@ -47,6 +49,14 @@
     loadSiteSheet,
     readAccountStatus,
   } from '@/site/account';
+  import {
+    createSiteAccount,
+    forgetSiteLogin,
+    LOGIN_WINDOW_BLOCKED_MESSAGE,
+    readSiteLogin,
+    SiteLoginExpiredError,
+    startSiteLogin,
+  } from '@/site/siteLogin';
 
   const props = defineProps<{
     /** API модуля, выданное хостом */
@@ -63,6 +73,10 @@
   const account = getAccountApi(props.api);
 
   const accountStatus = ref<VttgAccountStatus | null>(null);
+  /** Вход, выполненный из мастера; нужен, когда аккаунт хоста не готов */
+  const siteLogin = ref<SiteLogin | null>(null);
+  /** Окно сайта открыто, ждём возвращения */
+  const isWaitingLogin = ref(false);
   const siteSheets = ref<SiteSheetSummary[]>([]);
   const isLoadingSheets = ref(false);
   const loadingSheetId = ref<string | null>(null);
@@ -93,6 +107,9 @@
 
   /** ID подписки на смену входа — чтобы отписаться при закрытии окна */
   let accountHookId: number | null = null;
+
+  /** Начатый вход на сайт — чтобы перестать ждать при закрытии окна */
+  let pendingLogin: PendingSiteLogin | null = null;
 
   /** Совпадает ли система мира с той, под которую собран лист */
   const isSystemMatching = computed(
@@ -148,14 +165,32 @@
   /** Обновляем актёра, а не создаём нового */
   const isUpdateMode = computed(() => updateTargetId.value !== null);
 
+  /** Откуда брать листы: аккаунт хоста, вход из мастера или пока неоткуда */
+  const sheetSource = computed<SiteSheetSource | null>(() => {
+    if (accountStatus.value?.state === 'ready') {
+      return account;
+    }
+
+    return siteLogin.value ? createSiteAccount(siteLogin.value) : null;
+  });
+
   /** Можно ли брать листы с сайта */
-  const isAccountReady = computed(() => accountStatus.value?.state === 'ready');
+  const isAccountReady = computed(() => sheetSource.value !== null);
+
+  /** Чьи листы показаны */
+  const accountName = computed(() =>
+    accountStatus.value?.state === 'ready'
+      ? accountStatus.value.account
+      : siteLogin.value?.username,
+  );
 
   /** Подсказка, как войти, — когда брать листы нельзя */
   const loginHint = computed(() => {
     const state = accountStatus.value?.state;
 
-    return state && state !== 'ready' ? ACCOUNT_LOGIN_HINTS[state] : null;
+    return state && state !== 'ready' && !isAccountReady.value
+      ? ACCOUNT_LOGIN_HINTS[state]
+      : null;
   });
 
   /** Можно ли предложить войти: при выключенном входе — нельзя */
@@ -259,9 +294,23 @@
     return error instanceof Error ? error.message : fallback;
   }
 
+  /**
+   * Возвращает мастер к кнопке входа, если сайт больше не принимает вход.
+   *
+   * @param error - ошибка запроса к сайту
+   */
+  function forgetExpiredLogin(error: unknown): void {
+    if (error instanceof SiteLoginExpiredError) {
+      forgetSiteLogin();
+      siteLogin.value = null;
+    }
+  }
+
   /** Загружает список своих листов с сайта. */
   async function loadSheetList(): Promise<void> {
-    if (!account) {
+    const source = sheetSource.value;
+
+    if (!source) {
       return;
     }
 
@@ -269,9 +318,10 @@
     loadError.value = null;
 
     try {
-      siteSheets.value = await listSiteSheets(account);
+      siteSheets.value = await listSiteSheets(source);
     } catch (error) {
       siteSheets.value = [];
+      forgetExpiredLogin(error);
       loadError.value = toErrorMessage(error, 'Не удалось получить листы с сайта');
     } finally {
       isLoadingSheets.value = false;
@@ -284,7 +334,15 @@
       return;
     }
 
-    accountStatus.value = await readAccountStatus(account);
+    const status = await readAccountStatus(account);
+
+    // Вход через аккаунт на установке выключен — из мастера тоже не входим.
+    siteLogin.value =
+      status.state === 'disabled'
+        ? null
+        : readSiteLogin(props.api.scene.getLoggedUserId());
+
+    accountStatus.value = status;
     refreshLinkedActors();
 
     if (isAccountReady.value) {
@@ -294,9 +352,41 @@
     }
   }
 
-  /** Просит хост помочь войти в аккаунт. */
+  /** Перестаёт ждать начатый вход. */
+  function cancelPendingLogin(): void {
+    pendingLogin?.cancel();
+    pendingLogin = null;
+    isWaitingLogin.value = false;
+  }
+
+  /** Открывает сайт, чтобы игрок разрешил читать свои листы. */
   function requestLogin(): void {
-    account?.requestLogin();
+    cancelPendingLogin();
+    loadError.value = null;
+
+    pendingLogin = startSiteLogin(props.api.scene.getLoggedUserId(), (login) => {
+      cancelPendingLogin();
+
+      if (login) {
+        void refreshAccount();
+      } else {
+        loadError.value = 'Вход не выполнен: сайт не дал доступа к листам.';
+      }
+    });
+
+    isWaitingLogin.value = pendingLogin !== null;
+
+    if (!pendingLogin) {
+      loadError.value = LOGIN_WINDOW_BLOCKED_MESSAGE;
+    }
+  }
+
+  /** Забывает вход из мастера: за этим экраном может играть и кто-то другой. */
+  function logoutFromSite(): void {
+    forgetSiteLogin();
+    siteLogin.value = null;
+    siteSheets.value = [];
+    loadError.value = null;
   }
 
   /**
@@ -305,7 +395,9 @@
    * @param entry - лист в списке
    */
   async function selectSheet(entry: SiteSheetSummary): Promise<void> {
-    if (!account || loadingSheetId.value) {
+    const source = sheetSource.value;
+
+    if (!source || loadingSheetId.value) {
       return;
     }
 
@@ -316,7 +408,7 @@
     updateResult.value = null;
 
     try {
-      const loaded = await loadSiteSheet(account, entry.id);
+      const loaded = await loadSiteSheet(source, entry.id);
       const linked = linkedActorsOf(loaded.id);
 
       siteSheet.value = loaded;
@@ -332,6 +424,7 @@
       sheet.value = null;
       siteSheet.value = null;
       summary.value = null;
+      forgetExpiredLogin(error);
       loadError.value = toErrorMessage(error, 'Не удалось загрузить лист');
     } finally {
       loadingSheetId.value = null;
@@ -366,10 +459,10 @@
     },
   });
 
-  /** Кнопки под подсказкой о входе: войти (если хост умеет) и проверить снова */
+  /** Кнопки под подсказкой о входе: войти на сайт и проверить снова */
   const loginActions = computed(() => [
     ...(canRequestLogin.value
-      ? [{ label: 'Войти', color: 'primary' as const, onClick: requestLogin }]
+      ? [{ label: 'Войти в TTG Club', color: 'primary' as const, onClick: requestLogin }]
       : []),
     {
       label: 'Проверить снова',
@@ -389,6 +482,8 @@
   });
 
   onBeforeUnmount(() => {
+    cancelPendingLogin();
+
     if (accountHookId !== null) {
       props.api.hooks?.off(accountHookId);
     }
@@ -525,6 +620,13 @@
       :actions="loginActions"
     />
 
+    <p
+      v-if="isWaitingLogin"
+      class="ci-hint"
+    >
+      Разрешите доступ в открывшемся окне сайта — листы появятся здесь сами.
+    </p>
+
     <UAlert
       v-if="isAccountReady && !summary && outdatedCount > 0"
       color="warning"
@@ -538,10 +640,20 @@
       class="ci-sheets"
     >
       <p class="ci-hint">
-        Листы персонажа аккаунта {{ accountStatus?.account }} на TTG Club — свои
+        Листы персонажа аккаунта {{ accountName }} на TTG Club — свои
         и присланные вам ссылкой «поделиться» (сохраните такой лист у себя на
         сайте). Выберите, кого импортировать.
       </p>
+
+      <UButton
+        v-if="siteLogin && accountStatus?.state !== 'ready'"
+        color="neutral"
+        variant="link"
+        size="sm"
+        class="ci-logout"
+        label="Выйти из TTG Club"
+        @click.left.exact.prevent="logoutFromSite"
+      />
 
       <div
         v-if="isLoadingSheets"
@@ -848,6 +960,10 @@
   .ci-hint {
     font-size: 12px;
     color: var(--ui-text-muted);
+  }
+
+  .ci-logout {
+    align-self: flex-start;
   }
 
   .ci-loading {
